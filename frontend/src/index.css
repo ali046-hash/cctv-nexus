@@ -1,0 +1,228 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+    margin: 0;
+    font-family:
+        -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto", "Oxygen",
+        "Ubuntu", "Cantarell", "Fira Sans", "Droid Sans", "Helvetica Neue",
+        sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+code {
+    font-family:
+        source-code-pro, Menlo, Monaco, Consolas, "Courier New", monospace;
+}
+
+@layer base {
+    :root {
+        --background: 0 0% 100%;
+        --foreground: 0 0% 3.9%;
+        --card: 0 0% 100%;
+        --card-foreground: 0 0% 3.9%;
+        --popover: 0 0% 100%;
+        --popover-foreground: 0 0% 3.9%;
+        --primary: 0 0% 9%;
+        --primary-foreground: 0 0% 98%;
+        --secondary: 0 0% 96.1%;
+        --secondary-foreground: 0 0% 9%;
+        --muted: 0 0% 96.1%;
+        --muted-foreground: 0 0% 45.1%;
+        --accent: 0 0% 96.1%;
+        --accent-foreground: 0 0% 9%;
+        --destructive: 0 84.2% 60.2%;
+        --destructive-foreground: 0 0% 98%;
+        --border: 0 0% 89.8%;
+        --input: 0 0% 89.8%;
+        --ring: 0 0% 3.9%;
+        --chart-1: 12 76% 61%;
+        --chart-2: 173 58% 39%;
+        --chart-3: 197 37% 24%;
+        --chart-4: 43 74% 66%;
+        --chart-5: 27 87% 67%;
+        --radius: 0.5rem;
+    }
+    .dark {
+        --background: 0 0% 3.9%;
+        --foreground: 0 0% 98%;
+        --card: 0 0% 3.9%;
+        --card-foreground: 0 0% 98%;
+        --popover: 0 0% 3.9%;
+        --popover-foreground: 0 0% 98%;
+        --primary: 0 0% 98%;
+        --primary-foreground: 0 0% 9%;
+        --secondary: 0 0% 14.9%;
+        --secondary-foreground: 0 0% 98%;
+        --muted: 0 0% 14.9%;
+        --muted-foreground: 0 0% 63.9%;
+        --accent: 0 0% 14.9%;
+        --accent-foreground: 0 0% 98%;
+        --destructive: 0 62.8% 30.6%;
+        --destructive-foreground: 0 0% 98%;
+        --border: 0 0% 14.9%;
+        --input: 0 0% 14.9%;
+        --ring: 0 0% 83.1%;
+        --chart-1: 220 70% 50%;
+        --chart-2: 160 60% 45%;
+        --chart-3: 30 80% 55%;
+        --chart-4: 280 65% 60%;
+        --chart-5: 340 75% 55%;
+    }
+}
+
+@layer base {
+    * {
+        @apply border-border;
+    }
+    body {
+        @apply bg-background text-foreground;
+    }
+}
+
+@layer base {
+    [data-debug-wrapper="true"] {
+        display: contents !important;
+    }
+
+    [data-debug-wrapper="true"] > * {
+        margin-left: inherit;
+        margin-right: inherit;
+        margin-top: inherit;
+        margin-bottom: inherit;
+        padding-left: inherit;
+        padding-right: inherit;
+        padding-top: inherit;
+        padding-bottom: inherit;
+        column-gap: inherit;
+        row-gap: inherit;
+        gap: inherit;
+        border-left-width: inherit;
+        border-right-width: inherit;
+        border-top-width: inherit;
+        border-bottom-width: inherit;
+        border-left-style: inherit;
+        border-right-style: inherit;
+        border-top-style: inherit;
+        border-bottom-style: inherit;
+        border-left-color: inherit;
+        border-right-color: inherit;
+        border-top-color: inherit;
+        border-bottom-color: inherit;
+    }
+}
+
+/* ---------- CCTV NEXUS theme ---------- */
+body {
+    font-family: "Plus Jakarta Sans", "Segoe UI", sans-serif;
+}
+.app-shell main {
+    background:
+        repeating-linear-gradient(115deg, rgba(148, 163, 184, 0.05) 0 2px, transparent 2px 140px),
+        radial-gradient(1200px 500px at 85% -10%, rgba(56, 189, 248, 0.12), transparent 60%),
+        radial-gradient(900px 600px at 10% 110%, rgba(99, 102, 241, 0.08), transparent 60%),
+        linear-gradient(135deg, #f3f7fc 0%, #eef4fb 50%, #f5f7fb 100%);
+    background-attachment: local;
+}
+.sidebar {
+    background: linear-gradient(180deg, #071226 0%, #0b1a36 45%, #081022 100%);
+    box-shadow: inset -1px 0 0 rgba(56, 189, 248, 0.12), 8px 0 30px -20px rgba(2, 6, 23, 0.9);
+}
+.sidebar::before {
+    content: "";
+    position: absolute;
+    inset: auto -40% -10% -40%;
+    height: 45%;
+    background: radial-gradient(closest-side, rgba(56, 189, 248, 0.16), transparent);
+    pointer-events: none;
+}
+.page-enter {
+    animation: pageIn 0.35s ease-out both;
+}
+@keyframes pageIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+}
+main h1 {
+    letter-spacing: -0.02em;
+}
+main table tbody tr {
+    transition: background-color 0.15s ease;
+}
+main input:focus,
+main textarea:focus {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.45);
+    background-color: #fff;
+}
+::selection {
+    background: rgba(251, 191, 36, 0.45);
+}
+.app-shell main h1 > svg {
+    width: 2.4rem;
+    height: 2.4rem;
+    padding: 0.45rem;
+    border-radius: 0.85rem;
+    color: #0284c7;
+    background: linear-gradient(135deg, #e0f2fe, #ffffff);
+    box-shadow: 0 6px 16px -8px rgba(2, 132, 199, 0.55), inset 0 0 0 1px rgba(125, 211, 252, 0.6);
+}
+
+/* ---------- Night mode (per PC) ---------- */
+html.night .app-shell main,
+html.night [role="dialog"],
+html.night [role="alertdialog"],
+html.night [data-radix-popper-content-wrapper],
+html.night [data-sonner-toaster] {
+    filter: invert(0.9) hue-rotate(180deg) saturate(0.85);
+}
+html.night .app-shell main img,
+html.night .app-shell main .night-keep,
+html.night [role="dialog"] img {
+    filter: invert(1) hue-rotate(180deg) saturate(1.15);
+}
+html.night .page-banner img {
+    filter: invert(1) hue-rotate(180deg);
+    opacity: 0.12;
+}
+html.night body {
+    background: #0b1220;
+}
+html.night .app-shell main :is(.bg-slate-900, .bg-slate-800, .bg-red-700, .bg-red-800, .bg-red-900, .bg-red-600, .bg-emerald-700, .bg-emerald-600, .bg-sky-700) {
+    filter: invert(1) hue-rotate(180deg) brightness(0.92);
+}
+
+/* Larger, clearer numbers for readability */
+html {
+    font-size: 17px;
+}
+.tabular-nums,
+main input[type="text"],
+main input[inputmode="numeric"],
+main input[inputmode="decimal"] {
+    font-weight: 600;
+}
+
+/* Cash Count: larger text for readability */
+.cash-form .text-\[9px\] { font-size: 0.8rem; }
+.cash-form .text-\[10px\] { font-size: 0.86rem; }
+.cash-form .text-\[11px\] { font-size: 0.86rem; }
+.cash-form .text-xs { font-size: 0.86rem; line-height: 1.2rem; }
+.cash-form .text-sm { font-size: 0.95rem; }
+.cash-form input { font-size: inherit; }
+.cash-form,
+.cash-form .font-mono,
+.cash-form input {
+    font-family: Arial, Helvetica, sans-serif;
+}
+.cash-form .text-\[11px\].leading-tight { font-size: 0.78rem; }
+
+/* Arial everywhere in forms and tables */
+.app-shell {
+    font-family: Arial, Helvetica, sans-serif;
+}
+.sidebar {
+    font-family: "Plus Jakarta Sans", "Segoe UI", sans-serif;
+}
