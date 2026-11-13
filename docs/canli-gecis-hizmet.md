@@ -34,9 +34,8 @@ Hizmet kurulumunda:
    - **Windows yeniden başlatma:** Hizmetler açılıştan 10–11 sn sonra kendiliğinden başladı; uygulama 14 sn'de yanıt verdi. Claude açılmadan önce 3,5 dk kesintisiz çalıştı. Veritabanı yeniden başlatmada temiz kapandı.
    - **Bulunan ve düzeltilen hatalar:** Kurulum betiği yükseltmede yedekleme saatini ve görevin açık/kapalı durumunu, ayrıca sağlık denetimi ayarlarını varsayılana döndürüyordu. Düzeltildi ve testte doğrulandı.
    - **Kanıt:** `.local\hizmet-testi\2026-11-12\kanit.html`
-   - **Henüz denenmedi:**
-     - `uninstall.ps1`: Test kurulumu kaldırılırken denenecek.
-     - Windows kapanırken hizmet programının dosya günlüğüne yazdığı kapanış satırları: yönetici izniyle bakılacak. Olay günlüğünde bu kapanış için "durdu" kaydı yok.
+   - **Kaldırma (`uninstall.ps1`):** 13 Kasım 18:40'ta Test kurulumu kaldırılırken denendi. Hizmetler, görev, olay kaynakları ve program klasörü kaldırıldı, veri klasörü yerinde kaldı. Canlı hizmetler aynı süreçlerle çalışmayı sürdürdü.
+   - **Henüz denenmedi:** Windows kapanırken hizmet programının dosya günlüğüne yazdığı kapanış satırları; yönetici izniyle bakılacak. Olay günlüğünde bu kapanış için "durdu" kaydı yok.
 2. **Sürüm paketi.** Yeni arayüz ayrı bir klasöre derlenir. Canlının kullandığı `frontend/build` bu adımda değişmez.
 
 ```bash
@@ -137,7 +136,7 @@ Eski başlatma ayarlarının tanımları `.local\canli-gecis\eski-baslatma-ayarl
 - **Kesinti:** Bu bilgisayarda yaklaşık 2,5 dakika (06:13:33–06:16:04).
 - **Diğer bilgisayarlar:** 06:16 ile 18:20 arasında sisteme bağlanamazdı. Güvenlik duvarı açık ve ağ "Genel" profilde; eski kural yalnızca eski Python programına izin veriyordu. Bu sürede hiç oturum açılmadı; o güne kadarki bütün oturumlar da bu bilgisayardandı. Engellenen bağlantı denemeleri kayıt bırakmadığı için deneme olup olmadığı bilinmiyor.
 - **Ders:** Güvenlik duvarı adımı, kurulumla aynı oturumda ve hemen ardından yapılmalı.
+- **Test kurulumu:** 13 Kasım 18:40'ta kaldırıldı. Deneme verisi `C:\ProgramData\CCTV NEXUS Test` klasöründe duruyor; silinmesi sahibinin kararı.
 - **Açık kalan:**
-  - Test kurulumu henüz kaldırılmadı.
   - Eski Python programının güvenlik duvarı kuralları duruyor; kaldırmak sahibinin kararı.
   - Harici yedek kopyası (USB ya da NAS) yok.
