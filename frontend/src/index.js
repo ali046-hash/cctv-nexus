@@ -1,23 +1,17 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import "@/fonts";
+import "@/theme/palette.css";
 import "@/index.css";
 import App from "@/App";
+import { applyTheme, storedTheme } from "@/theme/themes";
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 60_000,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
+// The theme of the last user on this PC until the account's own choice arrives (no white flash)
+applyTheme(storedTheme());
 
 const root = ReactDOM.createRoot(document.getElementById("root"));
 root.render(
   <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <App />
-    </QueryClientProvider>
+    <App />
   </React.StrictMode>,
 );

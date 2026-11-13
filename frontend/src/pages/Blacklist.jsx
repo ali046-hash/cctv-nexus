@@ -3,33 +3,41 @@ import { useNavigate } from "react-router-dom";
 import api from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
-import { Plus, Trash2, UserX, Search, X } from "lucide-react";
+import { Plus, Trash2, UserX, MapPin } from "lucide-react";
+import Pager, { PAGE_SIZE } from "@/components/Pager";
 import { toast } from "sonner";
+import PageHeader from "@/components/PageHeader";
+import ReportActions from "@/components/ReportActions";
+import { DateRange, SearchBox, filterParams, highlight, useDebounced } from "@/components/ListFilters";
 
 export default function Blacklist() {
   const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
   const [query, setQuery] = useState("");
-  const [debouncedQ, setDebouncedQ] = useState("");
+  const [range, setRange] = useState({ from: "", to: "" });
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
+  const dq = useDebounced(query.trim());
 
-  useEffect(() => {
-    const t = setTimeout(() => setDebouncedQ(query.trim()), 300);
-    return () => clearTimeout(t);
-  }, [query]);
+  useEffect(() => { setPage(0); }, [dq, range.from, range.to]);
 
   const load = useCallback(async () => {
     try {
-      const params = debouncedQ.length >= 2 ? `?q=${encodeURIComponent(debouncedQ)}` : "";
-      const r = await api.get(`/blacklist${params}`);
+      const params = filterParams({ q: dq, from: range.from, to: range.to });
+      params.set("skip", String(page * PAGE_SIZE));
+      params.set("limit", String(PAGE_SIZE));
+      const r = await api.get(`/blacklist?${params.toString()}`);
       setRows(r.data);
+      setTotal(Number(r.headers["x-total-count"] || 0));
+      if (r.data.length === 0 && page > 0) setPage(page - 1);
     } catch {
       setRows([]);
+      setTotal(0);
     }
-  }, [debouncedQ]);
+  }, [dq, range.from, range.to, page]);
   useEffect(() => { load(); }, [load]);
 
   const del = async (id, e) => {
@@ -40,116 +48,79 @@ export default function Blacklist() {
     load();
   };
 
-  const hi = (text) => {
-    if (!debouncedQ || !text) return text || "";
-    const esc = debouncedQ.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const parts = String(text).split(new RegExp(`(${esc})`, "ig"));
-    return parts.map((p, i) =>
-      p.toLowerCase() === debouncedQ.toLowerCase()
-        ? <mark key={i} className="bg-yellow-200 text-slate-900 px-0.5 rounded">{p}</mark>
-        : <span key={i}>{p}</span>
-    );
-  };
-
   return (
     <div className="space-y-6">
-      <div className="flex items-end justify-between flex-wrap gap-4">
-        <div>
-          <div className="text-xs uppercase tracking-[0.18em] text-amber-600">Surveillance</div>
-          <h1 className="text-3xl font-semibold flex items-center gap-2">
-            <UserX className="w-7 h-7" /> Blacklist
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            BLACKLİST TALEP FORMU — tüm kayıtlar <b>{rows.length}</b>
-          </p>
-        </div>
-        <Button
-          data-testid="new-blacklist-btn"
-          onClick={() => navigate("/blacklist/new")}
-          className="bg-slate-900 text-white hover:bg-slate-800"
-        >
-          <Plus className="w-4 h-4 mr-2" /> Yeni Talep
-        </Button>
-      </div>
+      <PageHeader
+        icon={UserX}
+        eyebrow="Surveillance · Giriş yasakları"
+        title="Blacklist"
+        description={<>Blacklist talep formları · toplam <b className="text-slate-800">{total}</b> kayıt</>}
+        filters={<>
+          <SearchBox value={query} onChange={setQuery} placeholder="Ara: isim, Guest ID, konu, karar…" testId="bl-search" width="19rem" />
+          <DateRange from={range.from} to={range.to} onChange={setRange} testId="bl-dates" />
+        </>}
+        actions={<>
+          <ReportActions kind="blacklist" title="Blacklist" filters={{ q: dq, ...range }} />
+          <Button data-testid="new-blacklist-btn" onClick={() => navigate("/blacklist/new")} className="bg-slate-900 text-white hover:bg-slate-800">
+            <Plus className="w-4 h-4 mr-2" /> Yeni Talep
+          </Button>
+        </>}
+      />
 
-      {/* Global search */}
-      <div className="relative max-w-xl">
-        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-        <Input
-          data-testid="bl-search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Ara: isim, Guest ID, subject, konum, karar…"
-          className="pl-10 pr-10 h-11 text-sm"
-        />
-        {query && (
-          <button
-            onClick={() => setQuery("")}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-900"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-
-      {debouncedQ.length >= 2 && (
-        <div className="text-sm text-slate-600">
-          <b>"{debouncedQ}"</b> için <b>{rows.length}</b> sonuç bulundu
+      {(dq.length >= 2 || range.from || range.to) && (
+        <div className="text-[0.85rem] text-slate-600" data-testid="bl-result-count">
+          {dq.length >= 2 && <><b>“{dq}”</b> için </>}<b>{total}</b> sonuç bulundu
         </div>
       )}
 
-      <Card className="border-slate-200">
+      <Card className="overflow-hidden">
         <CardContent className="p-0">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-600 uppercase text-xs tracking-wider">
+          <table className="w-full text-[0.86rem] nx-table">
+            <thead>
               <tr>
-                <th className="px-4 py-3 text-left w-24 whitespace-nowrap">Details #</th>
-                <th className="px-4 py-3 text-left">Date</th>
-                <th className="px-4 py-3 text-left">Location</th>
-                <th className="px-4 py-3 text-left">Subject</th>
-                <th className="px-4 py-3 text-left">Karar</th>
-                <th className="px-4 py-3 text-left">Talep Eden</th>
-                <th className="px-4 py-3 text-left">Guests</th>
-                <th className="px-4 py-3"></th>
+                <th className="px-5 py-3.5 text-left w-24">Kayıt No</th>
+                <th className="px-4 py-3.5 text-left">Tarih</th>
+                <th className="px-4 py-3.5 text-left">Konum</th>
+                <th className="px-4 py-3.5 text-left">Konu</th>
+                <th className="px-4 py-3.5 text-left">Karar</th>
+                <th className="px-4 py-3.5 text-left">Talep Eden</th>
+                <th className="px-4 py-3.5 text-left">Misafirler</th>
+                <th className="px-4 py-3.5 w-12" />
               </tr>
             </thead>
             <tbody>
               {rows.length === 0 && (
-                <tr><td colSpan={8} className="py-10 text-center text-slate-400">Kayıt yok.</td></tr>
+                <tr><td colSpan={8} className="py-16 text-center text-slate-500">Kayıt yok.</td></tr>
               )}
               {rows.map((r) => (
-                <tr
-                  key={r.id}
-                  data-testid="bl-row"
-                  onClick={() => navigate(`/blacklist/${r.id}`)}
-                  className="border-t border-slate-100 hover:bg-amber-50/40 cursor-pointer"
-                >
-                  <td className="px-4 py-3 font-mono font-semibold">{String(r.details_no).padStart(2, "0")}</td>
-                  <td className="px-4 py-3 whitespace-nowrap">{r.date}</td>
-                  <td className="px-4 py-3">{hi(r.location)}</td>
-                  <td className="px-4 py-3">{hi(r.subject)}</td>
-                  <td className="px-4 py-3">
-                    {r.karar && <span className="inline-block px-2 py-0.5 rounded bg-red-100 text-red-700 text-xs">{hi(r.karar)}</span>}
+                <tr key={r.id} data-testid="bl-row" onClick={() => navigate(`/blacklist/${r.id}`)} className="border-t border-slate-100 cursor-pointer">
+                  <td className="px-5 py-3.5"><span className="font-mono font-bold text-slate-900">#{String(r.details_no).padStart(2, "0")}</span></td>
+                  <td className="px-4 py-3.5 whitespace-nowrap font-medium text-slate-800 nx-num">{r.date}</td>
+                  <td className="px-4 py-3.5">
+                    {r.location ? <span className="inline-flex items-center gap-1.5 text-slate-700"><MapPin className="w-3.5 h-3.5 text-slate-400" />{highlight(r.location, dq)}</span> : <span className="text-slate-400">—</span>}
                   </td>
-                  <td className="px-4 py-3">{hi(r.talep_eden)}</td>
-                  <td className="px-4 py-3">
+                  <td className="px-4 py-3.5 font-semibold text-slate-900">{highlight(r.subject, dq)}</td>
+                  <td className="px-4 py-3.5">{r.karar && <span className="nx-badge nx-badge-danger">{highlight(r.karar, dq)}</span>}</td>
+                  <td className="px-4 py-3.5 text-slate-700">{highlight(r.talep_eden, dq)}</td>
+                  <td className="px-4 py-3.5 text-slate-700">
                     {(r.guests || []).filter((g) => g.name || g.guest_id).map((g, i) => (
                       <div key={i}>
-                        {hi(g.name)}{g.guest_id ? <> · {hi(g.guest_id)}</> : null}
+                        {highlight(g.name, dq)}{g.guest_id ? <span className="text-slate-500"> · {highlight(g.guest_id, dq)}</span> : null}
                       </div>
                     ))}
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-4 py-3.5 text-right">
                     {isAdmin && (
-<button data-testid={`bl-delete-${r.id}`} onClick={(e) => del(r.id, e)} className="text-slate-400 hover:text-red-600">
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-)}
+                      <button data-testid={`bl-delete-${r.id}`} onClick={(e) => del(r.id, e)} className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50" aria-label="Sil">
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          <Pager page={page} total={total} shown={rows.length} onPage={setPage} />
         </CardContent>
       </Card>
     </div>

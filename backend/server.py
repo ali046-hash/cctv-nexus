@@ -4,6 +4,8 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
+import hashlib
+import json
 import os
 import re
 import uuid
@@ -12,6 +14,7 @@ from contextlib import asynccontextmanager
 import asyncio
 import base64
 import calendar
+import shutil
 import bcrypt
 import jwt
 import resend
@@ -19,9 +22,10 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Any
 
 from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Depends, UploadFile, File, Header, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import DuplicateKeyError
 from pydantic import BaseModel, Field, EmailStr
 from io import BytesIO
 
@@ -40,7 +44,16 @@ from pdf_export import (
 )
 from stats import compute_incident_stats
 import realtime
+import audit_chain
+import password_rules
+import sessions
 import backup
+import licensing
+import photos
+import mailer
+import notes
+import list_reports
+from version import VERSION
 
 # ---------------- Setup ----------------
 mongo_url = os.environ["MONGO_URL"]
@@ -104,7 +117,7 @@ async def lifespan(_app):
     await on_shutdown()
 
 
-app = FastAPI(title="CCTV Nexus API", version="1.4.0", lifespan=lifespan)
+app = FastAPI(title="CCTV Nexus API", version=VERSION, lifespan=lifespan)
 api = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO)
@@ -120,20 +133,35 @@ def verify_password(pw: str, hashed: str) -> bool:
     return bcrypt.checkpw(pw.encode(), hashed.encode())
 
 
-def create_access_token(user_id: str, username: str) -> str:
+SESSION_HOURS = max(1, int(os.environ.get("SESSION_HOURS", "12") or 12))
+
+
+def create_access_token(user_id: str, username: str, sid: str) -> str:
     payload = {
-        "sub": user_id, "username": username,
-        "exp": datetime.now(timezone.utc) + timedelta(hours=12),
+        "sub": user_id, "username": username, "sid": sid,
+        "exp": datetime.now(timezone.utc) + timedelta(hours=SESSION_HOURS),
         "iat": int(datetime.now(timezone.utc).timestamp()),
         "type": "access",
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
 
 
+async def open_session(user: dict, request: Request) -> tuple[str, dict]:
+    """A new server-side session for this client and its token."""
+    ip, ua = sessions.client_info(request)
+    s = await sessions.create(db, user, ip, ua, SESSION_HOURS)
+    return create_access_token(user["id"], user["username"], s["sid"]), s
+
+
+# Endpoints a user may still call while a password change is pending
+PW_CHANGE_ALLOWED = ("/api/auth/me", "/api/auth/change-password", "/api/auth/logout")
+
+
 async def get_current_user(request: Request) -> dict:
-    # An explicit Bearer header wins over the session cookie
+    # Only the Authorization header is accepted. Browsers never attach it on their own,
+    # which keeps the API immune to cross-site request forgery.
     auth = request.headers.get("Authorization", "")
-    token = auth[7:] if auth.startswith("Bearer ") else request.cookies.get("access_token")
+    token = auth[7:] if auth.startswith("Bearer ") else None
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
     try:
@@ -145,6 +173,11 @@ async def get_current_user(request: Request) -> dict:
             raise HTTPException(status_code=401, detail="User not found")
         if user.get("pw_changed_at", 0) > payload.get("iat", 0):
             raise HTTPException(status_code=401, detail="Şifre değişti, tekrar giriş yapın")
+        # The session must still be open: logout, a password change or "end sessions" closes it
+        if not await sessions.is_active(db, payload.get("sid"), user["id"]):
+            raise HTTPException(status_code=401, detail="Oturum sona erdi, tekrar giriş yapın")
+        ip, ua = sessions.client_info(request)
+        sessions.CURRENT.set({"sid": payload["sid"], "ip": ip, "ua": ua})
         user.pop("_id", None)
         user.pop("password_hash", None)
         user.pop("pw_changed_at", None)
@@ -152,6 +185,9 @@ async def get_current_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Token expired")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
+    user["must_change_password"] = bool(user.get("must_change_password"))
+    if user["must_change_password"] and request.url.path not in PW_CHANGE_ALLOWED:
+        raise HTTPException(status_code=403, detail="Devam etmeden önce şifrenizi değiştirmeniz gerekiyor")
     mod = next((m for p, m in MODULE_PREFIXES if request.url.path.startswith(p)), None)
     if mod and not user_allowed(user, mod):
         raise HTTPException(status_code=403, detail="Bu modüle erişim yetkiniz yok")
@@ -164,7 +200,8 @@ MODULE_PREFIXES = [
     ("/api/incidents", "incidents"), ("/api/cashcounts", "cashcount"), ("/api/tipcounts", "tipcount"),
     ("/api/logs", "cctvlog"), ("/api/blacklist", "blacklist"),
     ("/api/visitors", "cashcount"), ("/api/dealer-evals", "dealer"),
-    ("/api/manager-shifts", "manager"),
+    ("/api/manager-shifts", "manager"), ("/api/stats/incidents", "incidents"),
+    ("/api/notes", "cctvlog"),
 ]
 
 
@@ -196,7 +233,17 @@ def _audit_norm(v):
     return v
 
 
-async def audit(entity: str, entity_id: str, action: str, current: dict, label: str = "", before: dict = None, after: dict = None):
+# The audit trail is a hash chain: every entry stores its sequence number, the hash of the entry
+# before it (`prev`) and its own hash. Changing, removing or inserting an entry breaks the chain,
+# which GET /audit-logs/verify reports. Entries written before the chain existed have no `seq`
+# and are reported as "legacy".
+AUDIT_GENESIS = audit_chain.GENESIS
+_audit_lock = asyncio.Lock()
+_audit_hash = audit_chain.entry_hash  # shared with the backup tool, which records restores
+
+
+async def audit(entity: str, entity_id: str, action: str, current: dict, label: str = "", before: dict = None,
+                after: dict = None, extra: dict = None):
     changes = []
     if action == "update" and before is not None and after is not None:
         for k, new in after.items():
@@ -206,7 +253,7 @@ async def audit(entity: str, entity_id: str, action: str, current: dict, label: 
             changes.append({"field": k, "old": _audit_val(old), "new": _audit_val(new)})
         if not changes:
             return
-    await db.audit_logs.insert_one({
+    entry = {
         "id": str(uuid.uuid4()),
         "entity": entity,
         "entity_id": entity_id,
@@ -215,15 +262,32 @@ async def audit(entity: str, entity_id: str, action: str, current: dict, label: 
         "username": current.get("username", ""),
         "at": datetime.now(timezone.utc).isoformat(),
         "changes": changes,
-    })
+    }
+    ctx = sessions.CURRENT.get()
+    if ctx:  # which login session made the change, and from where
+        entry["sid"], entry["ip"] = ctx["sid"], ctx["ip"]
+    if extra:
+        entry.update(extra)
+    async with _audit_lock:
+        for attempt in range(5):
+            last = await db.audit_logs.find_one({"seq": {"$exists": True}}, {"_id": 0, "seq": 1, "hash": 1}, sort=[("seq", -1)])
+            entry["seq"] = (last["seq"] + 1) if last else 1
+            entry["prev"] = last["hash"] if last else AUDIT_GENESIS
+            entry["hash"] = _audit_hash(entry["prev"], entry)
+            try:
+                await db.audit_logs.insert_one(dict(entry))
+                return
+            except DuplicateKeyError:
+                # Another writer (the server console tool) took this sequence number: link again
+                if attempt == 4:
+                    raise
 
 
+async def verify_audit_chain() -> dict:
+    legacy = await db.audit_logs.count_documents({"seq": {"$exists": False}})
+    rows = await db.audit_logs.find({"seq": {"$exists": True}}, {"_id": 0}).sort("seq", 1).to_list(None)
+    return audit_chain.verify_rows(rows, legacy)
 
-def set_auth_cookie(response: Response, token: str):
-    response.set_cookie(
-        key="access_token", value=token, httponly=True,
-        secure=True, samesite="none", max_age=43200, path="/",
-    )
 
 
 def clean(doc: dict) -> dict:
@@ -367,36 +431,47 @@ class TipCountCreate(BaseModel):
 
 # ---------------- Auth Routes ----------------
 @api.post("/auth/login")
-async def login(body: LoginRequest, request: Request, response: Response):
+async def login(body: LoginRequest, request: Request):
     username = body.username.strip().lower()
     # Lock per username + client IP so a third party cannot lock out a user from another PC
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip, ua = sessions.client_info(request)
     ident = f"user:{username}:{client_ip}"
     now = datetime.now(timezone.utc)
     att = await db.login_attempts.find_one({"identifier": ident})
     if att and att.get("locked_until") and att["locked_until"] > now.isoformat():
         raise HTTPException(status_code=429, detail="Çok fazla hatalı deneme. 15 dakika sonra tekrar deneyin.")
     user = await db.users.find_one({"username": username})
+    # Admin logins (successful or not) go to the audit trail with IP, browser and session
+    is_admin = bool(user) and user.get("role") == "admin"
+    seen = {"ip": client_ip, "ua": ua, "browser": sessions.browser_name(ua)}
     if not user or not verify_password(body.password, user["password_hash"]):
         fails = (att or {}).get("count", 0) + 1
         upd = {"count": fails}
         if fails >= 5:
             upd = {"count": 0, "locked_until": (now + timedelta(minutes=15)).isoformat()}
         await db.login_attempts.update_one({"identifier": ident}, {"$set": upd}, upsert=True)
+        if is_admin:  # IP and browser are fields of the entry (shown under the label)
+            locked = fails >= 5
+            await audit("auth", user["id"], "login-locked" if locked else "login-failed", {"username": username},
+                        f"{username} · " + ("5 hatalı deneme, 15 dk kilitlendi" if locked else "hatalı şifre"), extra=seen)
         raise HTTPException(status_code=401, detail="Invalid username or password")
     await db.login_attempts.delete_one({"identifier": ident})
-    token = create_access_token(user["id"], user["username"])
-    set_auth_cookie(response, token)
+    token, s = await open_session(user, request)
+    if is_admin:
+        await audit("auth", user["id"], "login", {"username": user["username"]}, f"{user['username']} giriş",
+                    extra={**seen, "sid": s["sid"], "login_at": s["created_at"]})
     return {
         "id": user["id"], "username": user["username"],
         "name": user.get("name", ""), "role": user.get("role", "user"),
         "modules": user_modules(user),
+        "must_change_password": bool(user.get("must_change_password")),
+        "theme": theme_of(user),
         "token": token,
     }
 
 
 @api.post("/auth/register")
-async def register(body: RegisterRequest, response: Response, current=Depends(get_current_user)):
+async def register(body: RegisterRequest, current=Depends(get_current_user)):
     if current.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Only admin can add users")
     username = body.username.strip().lower()
@@ -407,12 +482,16 @@ async def register(body: RegisterRequest, response: Response, current=Depends(ge
     existing = await db.users.find_one({"username": username})
     if existing:
         raise HTTPException(status_code=400, detail="Username already exists")
+    _check_new_password(body.password, username)
+    await license_manager.check_user_limit()
     doc = {
         "id": str(uuid.uuid4()),
         "username": username,
         "name": body.name or username,
         "role": body.role,
         "password_hash": hash_password(body.password),
+        # The admin chose this password, so the user replaces it on first login
+        "must_change_password": True,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.users.insert_one(doc)
@@ -420,14 +499,47 @@ async def register(body: RegisterRequest, response: Response, current=Depends(ge
 
 
 @api.post("/auth/logout")
-async def logout(response: Response):
-    response.delete_cookie("access_token", path="/")
+async def logout(request: Request, response: Response):
+    response.delete_cookie("access_token", path="/")  # the session cookie of older versions
+    try:
+        current = await get_current_user(request)
+    except HTTPException:
+        return {"ok": True}  # already ended or never valid
+    ctx = sessions.CURRENT.get() or {}
+    await sessions.revoke(db, "çıkış", current.get("username", ""), sid=ctx.get("sid"))
+    if current.get("role") == "admin":
+        await audit("auth", current["id"], "logout", current, f"{current['username']} çıkış")
     return {"ok": True}
 
 
 @api.get("/auth/me")
 async def me(current=Depends(get_current_user)):
+    current["theme"] = theme_of(current)
     return current
+
+
+# Interface theme, kept per user account (the same look on every PC the user signs in on):
+# "light-pro" (Açık, the default) or "night" (Gece Modu)
+THEMES = ("light-pro", "night")
+DEFAULT_THEME = "light-pro"
+
+
+def theme_of(user: dict) -> str:
+    """The user's theme; one that no longer exists (the earlier dark themes) gives the default."""
+    theme = user.get("theme")
+    return theme if theme in THEMES else DEFAULT_THEME
+
+
+class PreferencesBody(BaseModel):
+    theme: str
+
+
+@api.put("/auth/preferences")
+async def set_preferences(body: PreferencesBody, current=Depends(get_current_user)):
+    if body.theme not in THEMES:
+        raise HTTPException(status_code=400, detail="Bilinmeyen tema")
+    await db.users.update_one({"id": current["id"]}, {"$set": {"theme": body.theme}})
+    return {"theme": body.theme}
 
 
 @api.get("/auth/users")
@@ -447,7 +559,32 @@ async def delete_user(user_id: str, current=Depends(get_current_user)):
     if user_id == current.get("id"):
         raise HTTPException(status_code=400, detail="Kendinizi silemezsiniz")
     await db.users.delete_one({"id": user_id})
+    await sessions.revoke(db, "kullanıcı silindi", current.get("username", ""), user_id=user_id)
     return {"ok": True}
+
+
+@api.get("/auth/users/{user_id}/sessions")
+async def list_user_sessions(user_id: str, current=Depends(get_current_user)):
+    """Open sessions of a user: IP, browser, login time. Admin only."""
+    require_admin(current)
+    mine = (sessions.CURRENT.get() or {}).get("sid")
+    return [{"sid": r["sid"][:8], "ip": r.get("ip"), "browser": r.get("browser"), "created_at": r.get("created_at"),
+             "expires_at": r.get("expires_at"), "current": r["sid"] == mine} for r in await sessions.active(db, user_id)]
+
+
+@api.post("/auth/users/{user_id}/revoke-sessions")
+async def revoke_user_sessions(user_id: str, current=Depends(get_current_user)):
+    """Ends every open session of a user at once (their next request asks them to log in again).
+    For the admin's own account, the session making this request stays open. Admin only."""
+    require_admin(current)
+    target = await db.users.find_one({"id": user_id}, {"_id": 0, "username": 1})
+    if not target:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+    keep = (sessions.CURRENT.get() or {}).get("sid") if user_id == current.get("id") else None
+    n = await sessions.revoke(db, "admin oturumları kapattı", current.get("username", ""), user_id=user_id, keep_sid=keep)
+    await audit("auth", user_id, "sessions-revoked", current,
+                f"{target['username']} · {n} oturum kapatıldı" + (" (bu oturum hariç)" if keep else ""), extra={"ended_sessions": n})
+    return {"ok": True, "revoked": n, "kept_current": bool(keep)}
 
 
 class ModulesUpdate(BaseModel):
@@ -463,13 +600,18 @@ class PasswordReset(BaseModel):
     new_password: str
 
 
-def _check_new_password(pw: str):
-    if len(pw or "") < 6:
-        raise HTTPException(status_code=400, detail="Yeni şifre en az 6 karakter olmalı")
+PASSWORD_MIN_LEN = password_rules.PASSWORD_MIN_LEN
+WEAK_PASSWORDS = password_rules.WEAK_PASSWORDS
+
+
+def _check_new_password(pw: str, username: str = ""):
+    problem = password_rules.problem(pw, username)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
 
 
 @api.post("/auth/change-password")
-async def change_password(body: PasswordChange, response: Response, current=Depends(get_current_user)):
+async def change_password(body: PasswordChange, request: Request, current=Depends(get_current_user)):
     ident = f"pwchange:{current['id']}"
     att = await db.login_attempts.find_one({"identifier": ident}) or {}
     now = datetime.now(timezone.utc)
@@ -481,13 +623,21 @@ async def change_password(body: PasswordChange, response: Response, current=Depe
         upd = {"count": 0, "locked_until": (now + timedelta(minutes=15)).isoformat()} if fails >= 5 else {"count": fails}
         await db.login_attempts.update_one({"identifier": ident}, {"$set": upd}, upsert=True)
         raise HTTPException(status_code=400, detail="Mevcut şifre yanlış")
-    _check_new_password(body.new_password)
+    _check_new_password(body.new_password, current.get("username", ""))
+    if body.new_password == body.current_password:
+        raise HTTPException(status_code=400, detail="Yeni şifre mevcut şifreyle aynı olamaz")
     await db.login_attempts.delete_one({"identifier": ident})
     changed = int(now.timestamp())
-    await db.users.update_one({"id": current["id"]}, {"$set": {"password_hash": hash_password(body.new_password), "pw_changed_at": changed}})
-    await audit("user", current["id"], "update", current, f"{current.get('username')} şifre", {"password": "***"}, {"password": "değiştirildi"})
-    token = create_access_token(current["id"], current["username"])
-    set_auth_cookie(response, token)
+    await db.users.update_one(
+        {"id": current["id"]},
+        {"$set": {"password_hash": hash_password(body.new_password), "pw_changed_at": changed},
+         "$unset": {"must_change_password": ""}},
+    )
+    # Every session of this account ends (other PCs included); this client gets a new one
+    ended = await sessions.revoke(db, "şifre değişti", current.get("username", ""), user_id=current["id"])
+    await audit("user", current["id"], "update", current, f"{current.get('username')} şifre", {"password": "***"},
+                {"password": "değiştirildi"}, extra={"ended_sessions": ended})
+    token, _ = await open_session(user, request)
     return {"ok": True, "token": token}
 
 
@@ -495,14 +645,20 @@ async def change_password(body: PasswordChange, response: Response, current=Depe
 async def reset_user_password(user_id: str, body: PasswordReset, current=Depends(get_current_user)):
     if current.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Yetkisiz")
-    _check_new_password(body.new_password)
     target = await db.users.find_one({"id": user_id}, {"_id": 0, "username": 1})
     if not target:
         raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
-    await db.users.update_one({"id": user_id}, {"$set": {"password_hash": hash_password(body.new_password), "pw_changed_at": int(datetime.now(timezone.utc).timestamp())}})
+    _check_new_password(body.new_password, target["username"])
+    upd = {"password_hash": hash_password(body.new_password), "pw_changed_at": int(datetime.now(timezone.utc).timestamp())}
+    if user_id != current.get("id"):
+        upd["must_change_password"] = True  # temporary password set by the admin
+    await db.users.update_one({"id": user_id}, {"$set": upd})
     uname = re.escape(target["username"])
     await db.login_attempts.delete_many({"identifier": {"$regex": f"^user:{uname}(:|$)"}})
-    await audit("user", user_id, "update", current, f"{target['username']} şifre", {"password": "***"}, {"password": "admin sıfırladı"})
+    keep = (sessions.CURRENT.get() or {}).get("sid") if user_id == current.get("id") else None
+    ended = await sessions.revoke(db, "şifre admin tarafından sıfırlandı", current.get("username", ""), user_id=user_id, keep_sid=keep)
+    await audit("user", user_id, "update", current, f"{target['username']} şifre", {"password": "***"},
+                {"password": "admin sıfırladı"}, extra={"ended_sessions": ended})
     return {"ok": True}
 
 
@@ -685,10 +841,38 @@ def _incident_month_query(month: str) -> dict:
     ]}
 
 
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _list_query(q: Optional[str], fields: List[str], date_from: Optional[str] = None, date_to: Optional[str] = None,
+                date_field: str = "date") -> dict:
+    """The search box and the date range of the list screens: `q` matches any of `fields`
+    (case-insensitive, as plain text), the dates are YYYY-MM-DD and both ends are included."""
+    flt: dict = {}
+    for v in (date_from, date_to):
+        if v and not _DAY_RE.match(v):
+            raise HTTPException(status_code=400, detail="Tarih YYYY-AA-GG biçiminde olmalı")
+    if date_from or date_to:
+        flt[date_field] = {k: v for k, v in (("$gte", date_from), ("$lte", date_to)) if v}
+    if q and q.strip():
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        flt["$or"] = [{name: rx} for name in fields]
+    return flt
+
+
+INCIDENT_SEARCH = ["subject", "location", "explanation", "team_member", "created_by", "correct", "date"]
+
+
 @api.get("/incidents")
-async def list_incidents(month: Optional[str] = None, current=Depends(get_current_user)):
-    query = _incident_month_query(month) if month else {}
-    rows = await db.incidents.find(query, {"_id": 0}).sort("report_no", -1).to_list(2000)
+async def list_incidents(month: Optional[str] = None, q: Optional[str] = Query(None, max_length=200),
+                         date_from: Optional[str] = None, date_to: Optional[str] = None,
+                         current=Depends(get_current_user)):
+    """A month, or a date range (which then replaces the month); `q` searches within it."""
+    query = _list_query(q, INCIDENT_SEARCH, date_from, date_to)
+    if month and not (date_from or date_to):
+        query = {"$and": [_incident_month_query(month), query]} if query else _incident_month_query(month)
+    rows = await db.incidents.find(query, {"_id": 0}).sort([("date", -1), ("report_no", -1)] if (date_from or date_to)
+                                                          else [("report_no", -1)]).to_list(5000)
     return rows
 
 
@@ -730,7 +914,7 @@ async def create_incident(body: IncidentCreate, current=Depends(get_current_user
 @api.get("/incidents/monthly-excel")
 async def incidents_monthly_excel(month: str, current=Depends(get_current_user)):
     rows = await db.incidents.find(_incident_month_query(month), {"_id": 0}).sort("report_no", 1).to_list(2000)
-    data = await asyncio.to_thread(export_incidents_monthly_pdf, month, rows)
+    data = await _pdf(export_incidents_monthly_pdf, month, rows)
     return StreamingResponse(
         BytesIO(data),
         media_type="application/pdf",
@@ -770,11 +954,24 @@ async def delete_incident(rid: str, current=Depends(get_current_user)):
     return {"ok": True}
 
 
-_IMG_CACHE: dict = {}
+# PDF and e-mail copies of photos, kept within a 64 MB budget (the originals are never cached).
+_PHOTO_CACHE = photos.ByteCache(64 * 1024 * 1024)
+# At most two PDFs are built at the same time; the others wait instead of exhausting memory.
+PDF_SLOTS = asyncio.Semaphore(2)
+
+
+async def _pdf(fn, *args):
+    async with PDF_SLOTS:
+        return await asyncio.to_thread(fn, *args)
+
+
+def _pdf_copy_from_file(path: Path) -> bytes:
+    """Reads an original photo and returns its PDF-sized JPEG copy (the original file is only read)."""
+    return photos.pdf_jpeg(path.read_bytes())
 
 
 async def _load_incident_images(image_ids: List[str]) -> List[tuple]:
-    """Fetch image bytes in parallel for embedding in PDF / attaching to email."""
+    """PDF-sized copies of the photos, for embedding in PDFs and e-mail attachments."""
     if not image_ids:
         return []
     records = await db.files.find({"id": {"$in": image_ids}, "is_deleted": False}, {"_id": 0}).to_list(None)
@@ -784,14 +981,13 @@ async def _load_incident_images(image_ids: List[str]) -> List[tuple]:
         record = by_id.get(fid)
         if not record:
             return None
-        if fid in _IMG_CACHE:
-            return _IMG_CACHE[fid]
+        cached = _PHOTO_CACHE.get(fid)
+        if cached is not None:
+            return cached
         try:
-            data, _ct = await asyncio.to_thread(get_object, record["storage_path"])
-            item = (record.get("original_filename") or f"{fid}.bin", data, record.get("content_type") or "application/octet-stream")
-            if len(_IMG_CACHE) > 100:
-                _IMG_CACHE.pop(next(iter(_IMG_CACHE)))
-            _IMG_CACHE[fid] = item
+            data = await asyncio.to_thread(_pdf_copy_from_file, _storage_file(record["storage_path"]))
+            item = (record.get("original_filename") or f"{fid}.bin", data, "image/jpeg")
+            _PHOTO_CACHE.put(fid, item)
             return item
         except Exception as e:
             logger.warning(f"Could not load image {fid}: {e}")
@@ -806,7 +1002,7 @@ async def incident_excel(rid: str, current=Depends(get_current_user)):
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
     imgs = await _load_incident_images(row.get("images") or [])
-    data = await asyncio.to_thread(export_incident_pdf, row, [(n, b) for (n, b, _ct) in imgs])
+    data = await _pdf(export_incident_pdf, row, [(n, b) for (n, b, _ct) in imgs])
     return StreamingResponse(
         BytesIO(data),
         media_type="application/pdf",
@@ -816,9 +1012,10 @@ async def incident_excel(rid: str, current=Depends(get_current_user)):
 
 # ---------------- Cash Count Routes ----------------
 @api.get("/cashcounts")
-async def list_cash(month: Optional[str] = None, full: bool = False, current=Depends(get_current_user)):
-    query = {}
-    if month:
+async def list_cash(month: Optional[str] = None, full: bool = False, q: Optional[str] = Query(None, max_length=200),
+                    date_from: Optional[str] = None, date_to: Optional[str] = None, current=Depends(get_current_user)):
+    query = _list_query(q, ["date", "notes", "created_by"], date_from, date_to)
+    if month and not (date_from or date_to):
         query["date"] = {"$regex": f"^{re.escape(month)}"}
     proj = {"_id": 0} if full and month else {"_id": 0, "tables": 0}
     rows = await db.cash_counts.find(query, proj).sort("date", -1).to_list(1000)
@@ -830,8 +1027,12 @@ class VisitorBody(BaseModel):
 
 
 @api.get("/visitors")
-async def list_visitors(month: str, current=Depends(get_current_user)):
-    return await db.visitors.find({"date": {"$regex": f"^{re.escape(month)}"}}, {"_id": 0}).to_list(100)
+async def list_visitors(month: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None,
+                        current=Depends(get_current_user)):
+    if not month and not (date_from or date_to):
+        raise HTTPException(status_code=400, detail="Ay ya da tarih aralığı gerekli")
+    query = _list_query(None, [], date_from, date_to) if (date_from or date_to) else {"date": {"$regex": f"^{re.escape(month)}"}}
+    return await db.visitors.find(query, {"_id": 0}).sort("date", 1).to_list(1000)
 
 
 @api.put("/visitors/{date}")
@@ -856,7 +1057,7 @@ class VisitorPdfBody(BaseModel):
 async def visitors_pdf(body: VisitorPdfBody, current=Depends(get_current_user)):
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", body.month or ""):
         raise HTTPException(status_code=400, detail="Invalid month")
-    data = await asyncio.to_thread(export_visitors_pdf, body.month, body.rows, body.summary)
+    data = await _pdf(export_visitors_pdf, body.month, body.rows, body.summary)
     return StreamingResponse(BytesIO(data), media_type="application/pdf",
                              headers={"Content-Disposition": f'attachment; filename="player_visit_{body.month}.pdf"'})
 
@@ -875,7 +1076,7 @@ async def list_cash_months(current=Depends(get_current_user)):
 @api.get("/cashcounts/monthly-excel")
 async def cashcounts_monthly_excel(month: str, current=Depends(get_current_user)):
     rows = await db.cash_counts.find({"date": {"$regex": f"^{re.escape(month)}"}}, {"_id": 0}).sort("date", 1).to_list(1000)
-    data = await asyncio.to_thread(export_cash_monthly_pdf, month, rows)
+    data = await _pdf(export_cash_monthly_pdf, month, rows)
     return StreamingResponse(
         BytesIO(data),
         media_type="application/pdf",
@@ -928,7 +1129,7 @@ async def cash_excel(rid: str, current=Depends(get_current_user)):
     row = await db.cash_counts.find_one({"id": rid}, {"_id": 0})
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
-    data = await asyncio.to_thread(export_cash_pdf, row)
+    data = await _pdf(export_cash_pdf, row)
     return StreamingResponse(
         BytesIO(data),
         media_type="application/pdf",
@@ -938,9 +1139,10 @@ async def cash_excel(rid: str, current=Depends(get_current_user)):
 
 # ---------------- Tip Count Routes ----------------
 @api.get("/tipcounts")
-async def list_tip(month: Optional[str] = None, current=Depends(get_current_user)):
-    query = {}
-    if month:
+async def list_tip(month: Optional[str] = None, q: Optional[str] = Query(None, max_length=200),
+                   date_from: Optional[str] = None, date_to: Optional[str] = None, current=Depends(get_current_user)):
+    query = _list_query(q, ["date", "notes", "created_by", "items.name"], date_from, date_to)
+    if month and not (date_from or date_to):
         query["date"] = {"$regex": f"^{re.escape(month)}"}
     rows = await db.tip_counts.find(query, {"_id": 0}).sort("date", -1).to_list(1000)
     return rows
@@ -960,7 +1162,7 @@ async def list_tip_months(current=Depends(get_current_user)):
 @api.get("/tipcounts/monthly-excel")
 async def tipcounts_monthly_excel(month: str, current=Depends(get_current_user)):
     rows = await db.tip_counts.find({"date": {"$regex": f"^{re.escape(month)}"}}, {"_id": 0}).sort("date", 1).to_list(1000)
-    data = await asyncio.to_thread(export_tip_monthly_pdf, month, rows)
+    data = await _pdf(export_tip_monthly_pdf, month, rows)
     return StreamingResponse(
         BytesIO(data),
         media_type="application/pdf",
@@ -1013,7 +1215,7 @@ async def tip_excel(rid: str, current=Depends(get_current_user)):
     row = await db.tip_counts.find_one({"id": rid}, {"_id": 0})
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
-    data = await asyncio.to_thread(export_tip_pdf, row)
+    data = await _pdf(export_tip_pdf, row)
     return StreamingResponse(
         BytesIO(data),
         media_type="application/pdf",
@@ -1058,12 +1260,17 @@ class BlacklistCreate(BaseModel):
 
 @api.get("/blacklist")
 async def list_blacklist(
+    response: Response,
     month: Optional[str] = None,
     q: Optional[str] = None,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=1000),
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     current=Depends(get_current_user),
 ):
-    query = {}
-    if month:
+    query = _list_query(None, [], date_from, date_to)
+    if month and not (date_from or date_to):
         query["date"] = {"$regex": f"^{re.escape(month)}"}
     if q:
         # Global search across guests, subject, location, karar, talep_eden, explanation
@@ -1077,8 +1284,9 @@ async def list_blacklist(
             {"talep_eden": esc},
             {"explanation": esc},
         ]
-    rows = await db.blacklist.find(query, {"_id": 0}).sort([("date", -1), ("details_no", -1)]).to_list(2000)
-    return rows
+    skip, limit = _page_params(skip, limit)
+    response.headers["X-Total-Count"] = str(await db.blacklist.count_documents(query))
+    return await db.blacklist.find(query, {"_id": 0}).sort([("date", -1), ("details_no", -1)]).skip(skip).limit(limit).to_list(limit)
 
 
 @api.get("/blacklist/search")
@@ -1150,7 +1358,7 @@ async def blacklist_pdf(rid: str, current=Depends(get_current_user)):
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
     imgs = await _load_incident_images(row.get("images") or [])
-    data = await asyncio.to_thread(export_blacklist_pdf, row, [(n, b) for (n, b, _ct) in imgs])
+    data = await _pdf(export_blacklist_pdf, row, [(n, b) for (n, b, _ct) in imgs])
     return StreamingResponse(
         BytesIO(data),
         media_type="application/pdf",
@@ -1232,9 +1440,11 @@ def _dealer_label(doc: dict) -> str:
 
 
 @api.get("/dealer-evals")
-async def list_dealer_evals(month: Optional[str] = None, dealer: Optional[str] = None, current=Depends(get_current_user)):
-    query: dict = {}
-    if month:
+async def list_dealer_evals(month: Optional[str] = None, dealer: Optional[str] = None,
+                            q: Optional[str] = Query(None, max_length=200), date_from: Optional[str] = None,
+                            date_to: Optional[str] = None, current=Depends(get_current_user)):
+    query: dict = _list_query(q, ["dealer", "evaluator", "notes", "created_by", "date"], date_from, date_to)
+    if month and not (date_from or date_to):
         query["date"] = {"$regex": f"^{re.escape(month)}"}
     if dealer:
         query["dealer"] = {"$regex": re.escape(dealer), "$options": "i"}
@@ -1279,7 +1489,7 @@ async def dealer_eval_pdf(rid: str, current=Depends(get_current_user)):
     row = await db.dealer_evals.find_one({"id": rid}, {"_id": 0})
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
-    data = await asyncio.to_thread(export_dealer_eval_pdf, row)
+    data = await _pdf(export_dealer_eval_pdf, row)
     safe_dealer = re.sub(r"[^A-Za-z0-9_-]+", "_", row.get("dealer") or "dealer").strip("_") or "dealer"
     return StreamingResponse(
         BytesIO(data),
@@ -1324,23 +1534,37 @@ def _check_month(month: str):
         raise HTTPException(status_code=400, detail="Geçersiz ay (YYYY-MM)")
 
 
-async def _manager_month(month: str, create: bool = True) -> Optional[dict]:
+def _carried_manager_id(month: str, source: dict) -> str:
+    """Id of a manager carried over into a month that has no record yet. It is derived from the
+    month and the earlier entry, so the roster shown before the month is saved keeps the same ids
+    when the first change saves it (also when two PCs save the same month at once)."""
+    key = f"{month}|{source.get('id') or source.get('name', '')}"
+    return hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+async def _manager_month(month: str) -> dict:
+    """The month's record. A month without one is returned as it would start - the latest
+    earlier month's roster, no hours - marked saved=False and NOT written: looking at a month
+    or printing it never creates a record. The first change saves it (_save_month)."""
     doc = await db.manager_shifts.find_one({"month": month}, {"_id": 0})
-    if doc or not create:
+    if doc:
         return doc
-    # New month: carry the manager roster over from the latest earlier month
     prev = await db.manager_shifts.find({"month": {"$lt": month}}, {"_id": 0, "managers": 1}).sort("month", -1).limit(1).to_list(1)
-    doc = {
-        "month": month,
-        "managers": [{"id": uuid.uuid4().hex, "name": m["name"]} for m in (prev[0]["managers"] if prev else [])],
-        "entries": {},
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
+    roster = (prev[0].get("managers") or []) if prev else []
+    return {"month": month, "managers": [{"id": _carried_manager_id(month, m), "name": m["name"]} for m in roster],
+            "entries": {}, "saved": False}
+
+
+async def _save_month(doc: dict) -> None:
+    """Writes a month that so far was only shown, right before its first change."""
+    if doc.get("saved") is not False:
+        return
+    row = {k: v for k, v in doc.items() if k != "saved"}
+    row["created_at"] = datetime.now(timezone.utc).isoformat()
     try:
-        await db.manager_shifts.insert_one(doc.copy())
+        await db.manager_shifts.insert_one(row)
     except Exception:
-        pass  # created concurrently by another PC
-    return await db.manager_shifts.find_one({"month": month}, {"_id": 0})
+        pass  # saved at the same moment from another PC (month is unique)
 
 
 class ManagerName(BaseModel):
@@ -1379,6 +1603,7 @@ async def add_shift_manager(month: str, body: ManagerName, current=Depends(get_c
     doc = await _manager_month(month)
     if any(m["name"] == name for m in doc.get("managers") or []):
         raise HTTPException(status_code=400, detail="Bu manager zaten listede")
+    await _save_month(doc)
     await db.manager_shifts.update_one({"month": month}, {"$push": {"managers": {"id": uuid.uuid4().hex, "name": name}}})
     await audit("managershift", month, "create", current, f"{month} · {name} eklendi")
     return await _manager_month(month)
@@ -1390,6 +1615,9 @@ async def reorder_shift_managers(month: str, body: ManagerOrder, current=Depends
     doc = await _manager_month(month)
     by_id = {m["id"]: m for m in doc.get("managers") or []}
     ordered = [by_id[i] for i in body.ids if i in by_id] + [m for m in doc.get("managers") or [] if m["id"] not in body.ids]
+    if ordered == (doc.get("managers") or []):
+        return doc  # same order: nothing to save
+    await _save_month(doc)
     await db.manager_shifts.update_one({"month": month}, {"$set": {"managers": ordered}})
     return await _manager_month(month)
 
@@ -1398,10 +1626,11 @@ async def reorder_shift_managers(month: str, body: ManagerOrder, current=Depends
 async def remove_shift_manager(month: str, mid: str, current=Depends(get_current_user)):
     require_admin(current)
     _check_month(month)
-    doc = await _manager_month(month, create=False)
-    m = next((x for x in (doc or {}).get("managers") or [] if x["id"] == mid), None)
+    doc = await _manager_month(month)
+    m = next((x for x in doc.get("managers") or [] if x["id"] == mid), None)
     if not m:
         raise HTTPException(status_code=404, detail="Bulunamadı")
+    await _save_month(doc)
     await db.manager_shifts.update_one({"month": month}, {"$pull": {"managers": {"id": mid}}, "$unset": {f"entries.{mid}": ""}})
     await audit("managershift", month, "delete", current, f"{month} · {m['name']} çıkarıldı")
     return await _manager_month(month)
@@ -1421,8 +1650,10 @@ async def set_shift_cell(month: str, body: ShiftCell, current=Depends(get_curren
         raise HTTPException(status_code=404, detail="Manager bulunamadı")
     key = f"entries.{body.manager_id}.{body.day:02d}"
     if not body.time_in and not body.time_out:
-        await db.manager_shifts.update_one({"month": month}, {"$unset": {key: ""}})
+        if doc.get("saved") is not False:  # an unsaved month has nothing to clear
+            await db.manager_shifts.update_one({"month": month}, {"$unset": {key: ""}})
     else:
+        await _save_month(doc)
         await db.manager_shifts.update_one({"month": month}, {"$set": {key: {
             "in": body.time_in, "out": body.time_out, "by": current.get("username", ""),
             "at": datetime.now(timezone.utc).isoformat(),
@@ -1434,7 +1665,7 @@ async def set_shift_cell(month: str, body: ShiftCell, current=Depends(get_curren
 async def manager_shifts_pdf(month: str, current=Depends(get_current_user)):
     _check_month(month)
     doc = await _manager_month(month)
-    data = await asyncio.to_thread(export_manager_shifts_pdf, doc)
+    data = await _pdf(export_manager_shifts_pdf, doc)
     return StreamingResponse(BytesIO(data), media_type="application/pdf",
                              headers={"Content-Disposition": f'attachment; filename="manager_takip_{month}.pdf"'})
 
@@ -1466,16 +1697,25 @@ class LogCreate(BaseModel):
     images: List[str] = Field(default_factory=list)
 
 
+def _page_params(skip: int, limit: int):
+    return max(0, skip), max(1, min(limit, 1000))
+
+
 @api.get("/logs")
 async def list_logs(
+    response: Response,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     shift: Optional[str] = None,
     author: Optional[str] = None,
     category: Optional[str] = None,
     q: Optional[str] = None,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=1000),
     current=Depends(get_current_user),
 ):
+    """One page of log entries, newest first. X-Total-Count holds the number of matches.
+    `q` searches message, location, author and date (case-insensitive)."""
     flt: dict = {}
     if date_from or date_to:
         cond: dict = {}
@@ -1491,12 +1731,11 @@ async def list_logs(
     if category:
         flt["category"] = category
     if q:
-        flt["$or"] = [
-            {"message": {"$regex": re.escape(q), "$options": "i"}},
-            {"location": {"$regex": re.escape(q), "$options": "i"}},
-        ]
-    rows = await db.logs.find(flt, {"_id": 0}).sort("created_at", -1).to_list(2000)
-    return rows
+        esc = {"$regex": re.escape(q), "$options": "i"}
+        flt["$or"] = [{"message": esc}, {"location": esc}, {"created_by": esc}, {"date": esc}]
+    skip, limit = _page_params(skip, limit)
+    response.headers["X-Total-Count"] = str(await db.logs.count_documents(flt))
+    return await db.logs.find(flt, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
 
 
 @api.post("/logs")
@@ -1542,11 +1781,15 @@ async def list_audit_logs(
     username: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
+    q: Optional[str] = Query(None, max_length=200),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=1000),
+    response: Response = None,
     current=Depends(get_current_user),
 ):
     if current.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Admin only")
-    flt: dict = {}
+    flt: dict = _list_query(q, ["label", "username", "entity", "action"])
     if entity:
         flt["entity"] = entity
     if action:
@@ -1560,7 +1803,18 @@ async def list_audit_logs(
         if date_to:
             cond["$lte"] = date_to + "T99"
         flt["at"] = cond
-    return await db.audit_logs.find(flt, {"_id": 0}).sort("at", -1).to_list(1000)
+    skip, limit = _page_params(skip, limit)
+    if response is not None:
+        response.headers["X-Total-Count"] = str(await db.audit_logs.count_documents(flt))
+    return await db.audit_logs.find(flt, {"_id": 0}).sort("at", -1).skip(skip).limit(limit).to_list(limit)
+
+
+@api.get("/audit-logs/verify")
+async def audit_chain_status(current=Depends(get_current_user)):
+    """Checks the hash chain of the audit trail. Admin only."""
+    if current.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    return await verify_audit_chain()
 
 
 
@@ -1574,27 +1828,40 @@ async def upload_file(file: UploadFile = File(...), current=Depends(get_current_
     ext = (file.filename or "").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else "bin"
     if ext not in MIME_TYPES:
         raise HTTPException(status_code=400, detail="Yalnızca resim dosyaları yüklenebilir (jpg, png, webp, gif, heic).")
-    content_type = MIME_TYPES.get(ext, file.content_type or "application/octet-stream")
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="Boş dosya")
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Dosya çok büyük (en fazla 15 MB).")
-
+    content_type = MIME_TYPES[ext]
     file_id = str(uuid.uuid4())
-    path = f"{APP_NAME}/uploads/{current.get('id', 'anon')}/{file_id}.{ext}"
+    rel_path = f"{APP_NAME}/uploads/{current.get('id', 'anon')}/{file_id}.{ext}"
+    target = _storage_file(rel_path)
+    # Copied to disk in chunks: a large photo does not sit in memory, and the copy is
+    # written once and never replaced.
     try:
-        result = put_object(path, data, content_type)
-    except Exception as e:
+        size, sha256, head = await asyncio.to_thread(photos.stream_to_file, file.file, target, MAX_UPLOAD_BYTES)
+    except ValueError:
+        raise HTTPException(status_code=413, detail="Dosya çok büyük (en fazla 15 MB).")
+    except OSError as e:
         logger.error(f"Storage upload failed: {e}")
         raise HTTPException(status_code=502, detail="Dosya yüklenemedi")
+    if size == 0:
+        await asyncio.to_thread(target.unlink, True)
+        raise HTTPException(status_code=400, detail="Boş dosya")
+    if not photos.sniff(head):
+        await asyncio.to_thread(target.unlink, True)
+        raise HTTPException(status_code=400, detail="Dosya geçerli bir resim değil; uzantısı resim olsa da içeriği resim formatında değil.")
+
+    thumb_path = ""
+    thumb = await asyncio.to_thread(photos.make_thumb, target)
+    if thumb:
+        thumb_path = f"{APP_NAME}/thumbs/{file_id}.jpg"
+        await asyncio.to_thread(put_object, thumb_path, thumb, "image/jpeg")
 
     doc = {
         "id": file_id,
-        "storage_path": result["path"],
+        "storage_path": rel_path,
         "original_filename": file.filename or f"{file_id}.{ext}",
         "content_type": content_type,
-        "size": result.get("size", len(data)),
+        "size": size,
+        "sha256": sha256,
+        "thumb_path": thumb_path,
         "is_deleted": False,
         "uploaded_by": current.get("username", ""),
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -1604,54 +1871,72 @@ async def upload_file(file: UploadFile = File(...), current=Depends(get_current_
         "id": file_id,
         "filename": doc["original_filename"],
         "content_type": content_type,
-        "size": doc["size"],
+        "size": size,
     }
 
 
-async def _resolve_file_for_auth(file_id: str, authorization: Optional[str], auth_q: Optional[str]) -> dict:
-    """Reusable auth resolution that supports both header and ?auth= query token."""
-    token = None
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization[7:]
-    elif auth_q:
-        token = auth_q
-    if not token:
-        raise HTTPException(status_code=401, detail="Yetkisiz")
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
-        if payload.get("type") != "access":
-            raise HTTPException(status_code=401, detail="Geçersiz token tipi")
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token süresi doldu")
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Geçersiz token")
-    user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0, "id": 1, "pw_changed_at": 1})
-    if not user:
-        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
-    if user.get("pw_changed_at", 0) > payload.get("iat", 0):
-        raise HTTPException(status_code=401, detail="Şifre değişti, tekrar giriş yapın")
+# A photo belongs to the record(s) whose `images` list holds its id. Each owning collection
+# maps to the module that governs it.
+PHOTO_OWNERS = (("incidents", "incidents"), ("blacklist", "blacklist"), ("cctvlog", "logs"))
 
-    record = await db.files.find_one({"id": file_id, "is_deleted": False}, {"_id": 0})
-    if not record:
-        raise HTTPException(status_code=404, detail="Dosya bulunamadı")
-    return record
+
+async def _photo_owner_modules(file_id: str) -> List[str]:
+    owners = []
+    for module, collection in PHOTO_OWNERS:
+        if await db[collection].find_one({"images": file_id}, {"_id": 1}):
+            owners.append(module)
+    return owners
+
+
+async def _thumb_bytes(record: dict):
+    """Thumbnail of a photo. Made on first use from the original when it is missing; the original is only read."""
+    if record.get("thumb_path"):
+        try:
+            return (await asyncio.to_thread(get_object, record["thumb_path"]))[0]
+        except FileNotFoundError:
+            pass
+    if record.get("thumb_path") == "":
+        return None  # this format has no thumbnail (already tried)
+    original = _storage_file(record["storage_path"])
+    if not original.is_file():
+        return None  # nothing to make a preview from; the record itself is not changed
+    thumb = await asyncio.to_thread(photos.make_thumb, original)
+    if not thumb:
+        await db.files.update_one({"id": record["id"]}, {"$set": {"thumb_path": ""}})
+        return None
+    thumb_path = f"{APP_NAME}/thumbs/{record['id']}.jpg"
+    await asyncio.to_thread(put_object, thumb_path, thumb, "image/jpeg")
+    await db.files.update_one({"id": record["id"]}, {"$set": {"thumb_path": thumb_path}})
+    return thumb
 
 
 @api.get("/uploads/{file_id}")
-async def download_file(
-    file_id: str,
-    authorization: Optional[str] = Header(None),
-    auth: Optional[str] = Query(None),
-):
-    record = await _resolve_file_for_auth(file_id, authorization, auth)
-    try:
-        data, content_type = get_object(record["storage_path"])
-    except Exception as e:
-        logger.error(f"Storage download failed: {e}")
+async def download_file(file_id: str, size: Optional[str] = Query(None), current=Depends(get_current_user)):
+    """A photo is served only to users who may see the record it is attached to. A photo that
+    is not attached to any record yet is visible only to its uploader (and admins). The token
+    is accepted in the Authorization header only, never in the URL. The original is streamed
+    from disk; `?size=thumb` returns the small preview."""
+    record = await db.files.find_one({"id": file_id, "is_deleted": False}, {"_id": 0})
+    if not record:
+        raise HTTPException(status_code=404, detail="Dosya bulunamadı")
+    if current.get("role") != "admin":
+        owners = await _photo_owner_modules(file_id)
+        if owners:
+            if not any(user_allowed(current, m) for m in owners):
+                raise HTTPException(status_code=403, detail="Bu fotoğrafın bağlı olduğu modüle erişim yetkiniz yok")
+        elif record.get("uploaded_by") != current.get("username"):
+            raise HTTPException(status_code=403, detail="Bu fotoğrafa erişim yetkiniz yok")
+    if size == "thumb":
+        thumb = await _thumb_bytes(record)
+        if thumb is not None:
+            return Response(content=thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+    path = _storage_file(record["storage_path"])
+    if not path.is_file():
+        logger.error(f"Storage file missing for {file_id}")
         raise HTTPException(status_code=502, detail="Dosya alınamadı")
-    return Response(
-        content=data,
-        media_type=record.get("content_type") or content_type,
+    return FileResponse(
+        path,
+        media_type=record.get("content_type") or "application/octet-stream",
         headers={"Cache-Control": "private, max-age=3600"},
     )
 
@@ -1669,12 +1954,12 @@ async def delete_file(file_id: str, current=Depends(get_current_user)):
 
 # ---------------- Email Routes ----------------
 class EmailSendRequest(BaseModel):
-    to: List[EmailStr]
-    subject: str
-    body: str  # plain text body (will be rendered as HTML)
+    to: List[mailer.Address] = Field(..., min_length=1, max_length=20)
+    subject: str = Field(..., max_length=200)
+    body: str = Field("", max_length=20000)  # plain text body (will be rendered as HTML)
     kind: Optional[str] = None  # "incident" | "cashcount" | "tipcount"
-    record_id: Optional[str] = None  # if provided + kind, attach Excel
-    cc: Optional[List[EmailStr]] = None
+    record_id: Optional[str] = None  # if provided + kind, attach the record's PDF
+    cc: Optional[List[mailer.Address]] = Field(None, max_length=20)
 
 
 def _text_to_html(text: str) -> str:
@@ -1692,19 +1977,15 @@ def _text_to_html(text: str) -> str:
 
 @api.get("/email/config")
 async def email_config(current=Depends(get_current_user)):
-    return {
-        "enabled": bool(RESEND_API_KEY),
-        "sender": SENDER_EMAIL,
-    }
+    cfg = mailer.config()
+    return {"enabled": cfg["enabled"], "sender": cfg["sender"], "transport": cfg["transport"], "problem": cfg["problem"]}
 
 
 @api.post("/email/send")
 async def send_email(body: EmailSendRequest, current=Depends(get_current_user)):
-    if not RESEND_API_KEY:
-        raise HTTPException(
-            status_code=503,
-            detail="Mail servisi yapılandırılmamış. Yöneticiniz RESEND_API_KEY tanımlamalı.",
-        )
+    cfg = mailer.config()
+    if not cfg["enabled"]:
+        raise HTTPException(status_code=503, detail=cfg["problem"])
 
     attachments = []
     kind_mod = {"incident": "incidents", "cashcount": "cashcount", "tipcount": "tipcount", "blacklist": "blacklist", "log": "cctvlog"}
@@ -1715,7 +1996,7 @@ async def send_email(body: EmailSendRequest, current=Depends(get_current_user)):
             doc = await db.incidents.find_one({"id": body.record_id}, {"_id": 0})
             if doc:
                 imgs = await _load_incident_images(doc.get("images") or [])
-                data = await asyncio.to_thread(export_incident_pdf, doc, [(n, b) for (n, b, _ct) in imgs])
+                data = await _pdf(export_incident_pdf, doc, [(n, b) for (n, b, _ct) in imgs])
                 attachments.append({
                     "filename": f"incident_{doc.get('report_no', '')}.pdf",
                     "content": list(data),
@@ -1723,7 +2004,7 @@ async def send_email(body: EmailSendRequest, current=Depends(get_current_user)):
         elif body.kind == "cashcount":
             doc = await db.cash_counts.find_one({"id": body.record_id}, {"_id": 0})
             if doc:
-                data = await asyncio.to_thread(export_cash_pdf, doc)
+                data = await _pdf(export_cash_pdf, doc)
                 attachments.append({
                     "filename": f"cash_count_{doc.get('date', '')}.pdf",
                     "content": list(data),
@@ -1731,7 +2012,7 @@ async def send_email(body: EmailSendRequest, current=Depends(get_current_user)):
         elif body.kind == "tipcount":
             doc = await db.tip_counts.find_one({"id": body.record_id}, {"_id": 0})
             if doc:
-                data = await asyncio.to_thread(export_tip_pdf, doc)
+                data = await _pdf(export_tip_pdf, doc)
                 attachments.append({
                     "filename": f"tip_count_{doc.get('date', '')}.pdf",
                     "content": list(data),
@@ -1740,7 +2021,7 @@ async def send_email(body: EmailSendRequest, current=Depends(get_current_user)):
             doc = await db.blacklist.find_one({"id": body.record_id}, {"_id": 0})
             if doc:
                 imgs = await _load_incident_images(doc.get("images") or [])
-                data = await asyncio.to_thread(export_blacklist_pdf, doc, [(n, b) for (n, b, _ct) in imgs])
+                data = await _pdf(export_blacklist_pdf, doc, [(n, b) for (n, b, _ct) in imgs])
                 attachments.append({
                     "filename": f"blacklist_{doc.get('details_no', '')}.pdf",
                     "content": list(data),
@@ -1749,40 +2030,31 @@ async def send_email(body: EmailSendRequest, current=Depends(get_current_user)):
             doc = await db.logs.find_one({"id": body.record_id}, {"_id": 0})
             if doc:
                 imgs = await _load_incident_images(doc.get("images") or [])
-                data = await asyncio.to_thread(export_log_pdf, doc, [(n, b) for (n, b, _ct) in imgs])
+                data = await _pdf(export_log_pdf, doc, [(n, b) for (n, b, _ct) in imgs])
                 attachments.append({
                     "filename": f"cctv_log_{doc.get('date', '')}.pdf",
                     "content": list(data),
                 })
 
-    params = {
-        "from": SENDER_EMAIL,
-        "to": list(body.to),
-        "subject": body.subject,
-        "html": _text_to_html(body.body),
-    }
-    if body.cc:
-        params["cc"] = list(body.cc)
-    if attachments:
-        params["attachments"] = attachments
-
+    files = [(a["filename"], bytes(a["content"]), "application/pdf") for a in attachments]
     try:
-        result = await asyncio.to_thread(resend.Emails.send, params)
-        # Log to DB for audit
-        await db.email_logs.insert_one({
-            "id": str(uuid.uuid4()),
-            "to": list(body.to),
-            "subject": body.subject,
-            "kind": body.kind,
-            "record_id": body.record_id,
-            "sent_by": current.get("username", ""),
-            "result_id": result.get("id") if isinstance(result, dict) else None,
-            "sent_at": datetime.now(timezone.utc).isoformat(),
-        })
-        return {"ok": True, "id": result.get("id") if isinstance(result, dict) else None}
+        result_id = await asyncio.to_thread(mailer.send, [str(x) for x in body.to], body.subject, body.body, files,
+                                            [str(x) for x in (body.cc or [])])
     except Exception as e:
         logger.error(f"Mail gönderim hatası: {e}")
-        raise HTTPException(status_code=500, detail=f"Mail gönderilemedi: {e}")
+        raise HTTPException(status_code=502, detail=f"Mail gönderilemedi: {str(e)[:200]}")
+    await db.email_logs.insert_one({
+        "id": str(uuid.uuid4()),
+        "to": list(body.to),
+        "subject": body.subject,
+        "kind": body.kind,
+        "record_id": body.record_id,
+        "sent_by": current.get("username", ""),
+        "result_id": result_id,
+        "transport": cfg["transport"],
+        "sent_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"ok": True, "id": result_id}
 
 
 
@@ -1790,13 +2062,16 @@ async def send_email(body: EmailSendRequest, current=Depends(get_current_user)):
 # ---------------- Health ----------------
 @api.get("/")
 async def root():
-    return {"status": "ok", "service": "casino-ops"}
+    return {"status": "ok", "service": "casino-ops", "version": VERSION}
 
 
 # ---------------- Startup ----------------
+DEFAULT_ADMIN_PASSWORD = "admin123"
+
+
 async def seed_admin():
     admin_username = os.environ.get("ADMIN_USERNAME", "admin").lower()
-    admin_password = os.environ.get("ADMIN_PASSWORD", "admin123")
+    admin_password = os.environ.get("ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD)
     existing = await db.users.find_one({"username": admin_username})
     if existing is None:
         await db.users.insert_one({
@@ -1805,9 +2080,17 @@ async def seed_admin():
             "name": "Admin",
             "role": "admin",
             "password_hash": hash_password(admin_password),
+            # The seed password lives in a config file; it must not stay in use
+            "must_change_password": True,
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
-        logger.info(f"Admin seeded: {admin_username}")
+        logger.info(f"Admin seeded: {admin_username} (password change required on first login)")
+    elif not existing.get("must_change_password") and verify_password(DEFAULT_ADMIN_PASSWORD, existing["password_hash"]):
+        # Installations that still run on the factory password
+        await db.users.update_one({"id": existing["id"]}, {"$set": {"must_change_password": True}})
+        logger.warning(f"Admin '{admin_username}' still uses the default password; a change is now required")
+    if len(JWT_SECRET) < 32:
+        logger.warning("JWT_SECRET is shorter than 32 characters; generate a longer random value")
 
 
 async def on_startup():
@@ -1832,19 +2115,46 @@ async def on_startup():
     await db.incidents.create_index("id")
     await db.blacklist.create_index("id")
     await db.audit_logs.create_index([("at", -1)])
+    # One entry per sequence number, also when the console tool writes while the app runs
+    await db.audit_logs.create_index("seq", unique=True, sparse=True)
     await db.dealer_evals.create_index("id")
     await db.dealer_evals.create_index("date")
     await db.manager_shifts.create_index("month", unique=True)
     await db.login_attempts.create_index("identifier")
+    await sessions.ensure_indexes(db)
+    await notes.ensure_indexes(db)
+    # Indexes for the lists that grow over time (idempotent; no data is changed)
+    await db.logs.create_index([("date", -1), ("shift", 1)])
+    await db.logs.create_index("category")
+    await db.blacklist.create_index([("date", -1), ("details_no", -1)])
+    await db.audit_logs.create_index([("entity", 1), ("at", -1)])
+    await db.audit_logs.create_index([("username", 1), ("at", -1)])
+    await db.visitors.create_index("date")
+    await db.email_logs.create_index([("at", -1)])
+    await db.backups.create_index([("created_at", -1)])
+    await db.incidents.create_index([("month", 1), ("report_no", -1)])
     await seed_admin()
-    if RESEND_API_KEY:
-        logger.info(f"Email sending enabled (Resend, sender: {SENDER_EMAIL})")
+    mail = mailer.config()
+    if mail["enabled"]:
+        logger.info(f"Email sending enabled ({mail['transport']}, sender: {mail['sender']})")
     else:
-        logger.warning("Email sending disabled: RESEND_API_KEY is not set in backend/.env")
+        logger.warning("Email sending disabled: set SMTP_HOST (mail server on the LAN) or RESEND_API_KEY")
     await _migrate_monthly_incidents()
     await _migrate_global_blacklist()
     STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    # Leftovers of package downloads interrupted by a restart
+    shutil.rmtree(STORAGE_DIR / APP_NAME / "tmp", ignore_errors=True)
     logger.info(f"File storage: {STORAGE_DIR}")
+    if _FRONTEND_INDEX.is_file():
+        logger.info(f"Web UI served from {FRONTEND_DIR}")
+    else:
+        logger.warning(f"Web UI not found at {FRONTEND_DIR}; only the API is available (build the frontend)")
+    mirror = backup.mirror_dir()
+    if mirror:
+        logger.info(f"Backups and photos are also copied to: {mirror}")
+    else:
+        logger.warning("BACKUP_MIRROR_DIR is not set; backups stay on this disk only")
+    await license_manager.load()
     backup_scheduler.start()
 
 
@@ -1931,7 +2241,7 @@ async def incident_stats(year: str, month: Optional[str] = None, current=Depends
 @api.get("/stats/incidents/pdf")
 async def incident_stats_pdf(year: str, month: Optional[str] = None, current=Depends(get_current_user)):
     stats = await _incident_stats(year, month, current)
-    data = await asyncio.to_thread(export_incident_stats_pdf, stats)
+    data = await _pdf(export_incident_stats_pdf, stats)
     return StreamingResponse(
         BytesIO(data),
         media_type="application/pdf",
@@ -1946,19 +2256,71 @@ async def on_shutdown():
 
 app.include_router(api)
 app.include_router(realtime.build_router(db, JWT_SECRET, JWT_ALG, user_allowed))
-backup_router, backup_scheduler = backup.build_router(db, get_current_user, put_object, get_object, APP_NAME)
+backup_router, backup_scheduler = backup.build_router(
+    db, get_current_user, put_object, get_object, _storage_file, APP_NAME, audit,
+    secure_cookie=bool(os.environ.get("SSL_CERTFILE")), storage_dir=STORAGE_DIR)
 app.include_router(backup_router)
+license_manager = licensing.LicenseManager.from_env(db)
+app.include_router(licensing.build_router(license_manager, get_current_user))
+app.include_router(notes.build_router(db, get_current_user, audit))
+
+
+async def _manager_month_pdf(month: str) -> bytes:
+    _check_month(month)
+    return await _pdf(export_manager_shifts_pdf, await _manager_month(month))
+
+
+async def _stats_pdf(year: str, month: Optional[str], current: dict) -> bytes:
+    return await _pdf(export_incident_stats_pdf, await _incident_stats(year, month, current))
+
+
+app.include_router(list_reports.build_router(db, get_current_user, user_allowed, audit, manager_pdf=_manager_month_pdf,
+                                             stats_pdf=_stats_pdf))
 
 CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()] or ["*"]
-# Browsers reject a literal "*" for credentialed requests, so "*" means:
-# echo back whatever origin is calling (any PC on the network).
-_cors_any = "*" in CORS_ORIGINS
 
+# Auth travels in the Authorization header only, so no cookies are involved and
+# credentialed CORS is not needed. A plain "*" is therefore safe for LAN setups.
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=[] if _cors_any else CORS_ORIGINS,
-    allow_origin_regex=".*" if _cors_any else None,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_origins=["*"] if "*" in CORS_ORIGINS else CORS_ORIGINS,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["X-Total-Count"],
 )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    # Keeps tokens in image URLs from leaking through the Referer header
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
+
+
+# ---------------- Web UI ----------------
+# In production the compiled frontend (frontend/build) is served by this same process,
+# so every PC on the LAN opens a single address (e.g. http://192.168.1.50) and no
+# separate web server or Node.js is needed. Registered last so /api routes win.
+FRONTEND_DIR = Path(os.environ.get("FRONTEND_DIR") or (ROOT_DIR.parent / "frontend" / "build")).resolve()
+_FRONTEND_INDEX = FRONTEND_DIR / "index.html"
+
+
+@app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+async def web_ui(path: str):
+    if path == "api" or path.startswith("api/") or not _FRONTEND_INDEX.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    if path:
+        target = (FRONTEND_DIR / path).resolve()
+        if FRONTEND_DIR in target.parents and target.is_file():
+            # Build assets carry a content hash in their name and never change
+            cache = "public, max-age=31536000, immutable" if path.startswith("static/") else "public, max-age=3600"
+            return FileResponse(target, headers={"Cache-Control": cache})
+        if "." in path.rsplit("/", 1)[-1]:
+            # A missing file (favicon.ico, old asset): a real 404, not the app page
+            raise HTTPException(status_code=404, detail="Not found")
+    # Client-side routes (/incidents, /cash-count/…) all load the app shell
+    return FileResponse(_FRONTEND_INDEX, headers={"Cache-Control": "no-cache"})

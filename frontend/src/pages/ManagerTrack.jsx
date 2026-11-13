@@ -6,8 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import MonthTabs, { currentMonth } from "@/components/MonthTabs";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, ReferenceLine } from "recharts";
-import { CalendarClock, FileDown, Plus, Trash2, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { CalendarClock, FileDown, Plus, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
+import PageHeader from "@/components/PageHeader";
+import ReportActions from "@/components/ReportActions";
+import { SearchBox } from "@/components/ListFilters";
 import {
   TR_MONTHS, TR_DAYS, daysInMonth, dayKey, shiftMinutes, managerSummary, fmtHM, fmtShift,
 } from "@/lib/managerCalc";
@@ -128,34 +131,31 @@ export default function ManagerTrack() {
 
   return (
     <div className="space-y-5" data-testid="manager-track-page">
-      <div className="flex items-end justify-between gap-4 flex-wrap">
-        <div>
-          <div className="text-xs uppercase tracking-[0.18em] text-amber-600">Operations</div>
-          <h1 className="text-3xl font-semibold flex items-center gap-2"><CalendarClock className="w-7 h-7" /> Manager Takip</h1>
-          <p className="text-sm text-slate-500 mt-1">Manager giriş / çıkış saatleri · {TR_MONTHS[m - 1]} {y}</p>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
+      <PageHeader
+        icon={CalendarClock}
+        eyebrow="Operations · Vardiya"
+        title="Manager Takip"
+        description={`Manager giriş / çıkış saatleri · ${TR_MONTHS[m - 1]} ${y}`}
+        filters={<>
+          <SearchBox value={filter} onChange={setFilter} placeholder="Manager ara…" testId="manager-filter" width="14rem" />
           <MonthTabs endpoint="/manager-shifts/months" value={month} onChange={setMonth} />
-          <Button variant="outline" onClick={downloadPdf} disabled={busy || !doc} data-testid="manager-pdf">
-            <FileDown className="w-4 h-4 mr-2" /> {busy ? "Hazırlanıyor…" : "PDF"}
+        </>}
+        actions={<>
+          <Button variant="outline" size="sm" onClick={downloadPdf} disabled={busy || !doc} data-testid="manager-pdf">
+            <FileDown className="w-4 h-4 mr-2" /> {busy ? "Hazırlanıyor…" : "PDF indir"}
           </Button>
-        </div>
-      </div>
+          <ReportActions kind="manager-shifts" title={`Manager Takip · ${TR_MONTHS[m - 1]} ${y}`} extra={{ month }} emailOnly />
+        </>}
+      />
 
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <form onSubmit={addManager} className="flex items-center gap-2">
-          <Input list="mt-managers" value={newName} onChange={(e) => setNewName(e.target.value)}
-            placeholder="Manager adı ekle…" className="w-64 bg-white" data-testid="manager-add-input" />
-          <datalist id="mt-managers">{(lookups?.managers || []).map((n) => <option key={n} value={n} />)}</datalist>
-          <Button type="submit" className="bg-slate-900 text-white hover:bg-slate-800" data-testid="manager-add-btn">
-            <Plus className="w-4 h-4 mr-1" /> Ekle
-          </Button>
-        </form>
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-          <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Manager ara…" className="pl-8 w-56 bg-white" data-testid="manager-filter" />
-        </div>
-      </div>
+      <form onSubmit={addManager} className="flex items-center gap-2">
+        <Input list="mt-managers" value={newName} onChange={(e) => setNewName(e.target.value)}
+          placeholder="Manager adı ekle…" className="w-72" data-testid="manager-add-input" />
+        <datalist id="mt-managers">{(lookups?.managers || []).map((n) => <option key={n} value={n} />)}</datalist>
+        <Button type="submit" className="bg-slate-900 text-white hover:bg-slate-800" data-testid="manager-add-btn">
+          <Plus className="w-4 h-4 mr-1" /> Ekle
+        </Button>
+      </form>
 
       {!doc ? (
         <div className="text-slate-500 py-10 text-center">Yükleniyor…</div>
@@ -166,8 +166,8 @@ export default function ManagerTrack() {
       ) : (
         <>
           {/* Monthly summary (Excel TOTAL / ÇALŞ.GÜN / ORT rows) */}
-          <div className="border-2 border-slate-900 bg-white overflow-x-auto">
-            <table className="w-full text-sm" data-testid="manager-summary">
+          <div className="nx-card overflow-x-auto">
+            <table className="w-full text-[0.86rem] nx-head" data-testid="manager-summary">
               <thead className="bg-slate-900 text-amber-400 text-xs uppercase">
                 <tr>
                   <th className="px-3 py-2 text-left">Manager</th>
@@ -195,24 +195,26 @@ export default function ManagerTrack() {
 
           {/* Daily hours chart (Excel GRAFİK sheet) */}
           {chartMgr && (
-            <div className="border-2 border-slate-900 bg-white p-3" data-testid="manager-chart">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">
+            <div className="nx-card p-5" data-testid="manager-chart">
+              <div className="text-[0.72rem] font-semibold uppercase tracking-[0.14em] text-slate-500 mb-3">
                 {chartMgr.name} · Günlük Çalışma Süresi (saat)
               </div>
-              <ResponsiveContainer width="100%" height={180}>
+              <ResponsiveContainer width="100%" height={200}>
                 <BarChart data={chartData}>
-                  <XAxis dataKey="day" tick={{ fontSize: 10 }} />
-                  <YAxis tick={{ fontSize: 10 }} width={30} />
-                  <Tooltip formatter={(v, _n, p) => fmtShift(p.payload.mins)} labelFormatter={(d) => `${d} ${TR_MONTHS[m - 1]}`} />
-                  {summaries[chartId]?.days > 0 && <ReferenceLine y={+(summaries[chartId].avg / 60).toFixed(2)} stroke="#f59e0b" strokeDasharray="4 3" />}
-                  <Bar dataKey="hours" fill="#0f172a" radius={[3, 3, 0, 0]} />
+                  <XAxis dataKey="day" tick={{ fontSize: 11, fill: "rgb(var(--nx-muted))" }} stroke="rgb(var(--nx-border))" />
+                  <YAxis tick={{ fontSize: 11, fill: "rgb(var(--nx-muted))" }} width={32} stroke="rgb(var(--nx-border))" />
+                  <Tooltip formatter={(v, _n, p) => fmtShift(p.payload.mins)} labelFormatter={(d) => `${d} ${TR_MONTHS[m - 1]}`}
+                           contentStyle={{ background: "rgb(var(--nx-surface))", border: "1px solid rgb(var(--nx-border))", borderRadius: 10, color: "rgb(var(--nx-text))" }}
+                           cursor={{ fill: "rgb(var(--nx-gold) / 0.08)" }} />
+                  {summaries[chartId]?.days > 0 && <ReferenceLine y={+(summaries[chartId].avg / 60).toFixed(2)} stroke="rgb(var(--nx-gold))" strokeDasharray="4 3" />}
+                  <Bar dataKey="hours" fill="rgb(var(--c-sky-500))" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           )}
 
           {/* Daily grid (Excel sheet layout) */}
-          <div className="border-2 border-slate-900 bg-white overflow-x-auto" data-testid="manager-grid">
+          <div className="nx-card overflow-x-auto" data-testid="manager-grid">
             <table className="text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-900 text-amber-400">

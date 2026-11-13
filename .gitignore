@@ -18,9 +18,11 @@ coverage/
 !.env.example
 *.pem
 *.key
+keys/
 
 # Runtime data (uploaded photos, backups, local database)
 backend/storage/
+backend/backup-sets/
 .local/
 
 # Logs

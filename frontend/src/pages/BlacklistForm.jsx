@@ -12,7 +12,7 @@ import { Save, ArrowLeft, FileDown, Mail, ImagePlus, X, Loader2 } from "lucide-r
 import { toast } from "sonner";
 import SendEmailDialog from "@/components/SendEmailDialog";
 import { API } from "@/lib/api";
-import { authedUrl } from "@/components/ImageUploader";
+import { AuthedImage } from "@/components/ImageUploader";
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
@@ -341,7 +341,7 @@ function PhotoSlot({ value, onChange, testid }) {
     <div className="aspect-[4/3] border-2 border-slate-900 bg-slate-50 relative flex items-center justify-center overflow-hidden" data-testid={testid}>
       {value ? (
         <>
-          <img src={authedUrl(value)} alt="" className="w-full h-full object-cover" />
+          <AuthedImage id={value} className="w-full h-full object-cover" />
           <button
             type="button"
             onClick={() => { if (window.confirm("Fotoğrafı kaldır?")) onChange(""); }}
@@ -356,7 +356,7 @@ function PhotoSlot({ value, onChange, testid }) {
           type="button"
           onClick={() => inputRef.current?.click()}
           disabled={uploading}
-          className="w-full h-full flex flex-col items-center justify-center text-slate-400 hover:bg-amber-50 hover:text-amber-700 transition-colors"
+          className="w-full h-full flex flex-col items-center justify-center text-slate-600 hover:bg-amber-50 hover:text-amber-700 transition-colors"
           data-testid={`${testid}-add`}
         >
           {uploading ? <Loader2 className="w-6 h-6 animate-spin" /> : <ImagePlus className="w-6 h-6" />}

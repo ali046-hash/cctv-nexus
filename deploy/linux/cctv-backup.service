@@ -1,0 +1,18 @@
+# CCTV NEXUS nightly backup (Ubuntu). NOT enabled automatically; after approval:
+#   sudo cp deploy/linux/cctv-backup.service deploy/linux/cctv-backup.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now cctv-backup.timer
+# Adjust the paths below to the installation folder.
+[Unit]
+Description=CCTV NEXUS backup (weekly full, daily incremental, NAS copy)
+After=mongod.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=cctv
+WorkingDirectory=/opt/cctv-nexus/backend
+ExecStart=/opt/cctv-nexus/backend/.venv/bin/python tools/backup_cli.py --env-file /etc/cctv-nexus/backup.env run
+TimeoutStartSec=6h
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

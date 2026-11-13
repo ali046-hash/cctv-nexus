@@ -5,22 +5,25 @@ import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { BarChart3, FileDown, Search } from "lucide-react";
+import { BarChart3, FileDown } from "lucide-react";
 import { toast } from "sonner";
+import PageHeader from "@/components/PageHeader";
+import ReportActions from "@/components/ReportActions";
+import { SearchBox } from "@/components/ListFilters";
 
 const MONTHS = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
 const fmt = (v) => Number(v || 0).toLocaleString("en-US", { maximumFractionDigits: 0 });
 const TH = "px-3 py-2.5 text-left font-semibold whitespace-nowrap";
 
 function SectionTitle({ children }) {
-  return <div className="text-xs uppercase tracking-[0.16em] font-semibold text-amber-600 mb-2">{children}</div>;
+  return <div className="nx-eyebrow mb-3">{children}</div>;
 }
 
 function WritersTable({ stats, onPick }) {
   return (
-    <Card className="border-slate-200 overflow-x-auto">
-      <table className="w-full text-sm" data-testid="stats-writers-table">
-        <thead lang="tr" className="bg-slate-900 text-white text-xs uppercase tracking-wider">
+    <Card className="overflow-x-auto">
+      <table className="w-full text-[0.86rem] nx-head" data-testid="stats-writers-table">
+        <thead lang="tr">
           <tr>
             <th className={TH}>Personel</th>
             {MONTHS.map((m, i) => (
@@ -36,7 +39,7 @@ function WritersTable({ stats, onPick }) {
             <tr key={w.name} className="border-t border-slate-100" data-testid="stats-writer-row">
               <td className="px-3 py-2 font-medium whitespace-nowrap">{w.name}</td>
               {w.counts.map((c, i) => (
-                <td key={i} className={`px-3 py-2 text-center tabular-nums ${c ? "font-semibold" : "text-slate-300"} ${stats.month === stats.months[i] ? "bg-amber-50" : ""}`}>{c || "–"}</td>
+                <td key={i} className={`px-3 py-2 text-center tabular-nums ${c ? "font-semibold" : "text-slate-400"} ${stats.month === stats.months[i] ? "bg-amber-50" : ""}`}>{c || "–"}</td>
               ))}
               <td className="px-3 py-2 text-center font-bold tabular-nums">{w.total}</td>
             </tr>
@@ -64,9 +67,9 @@ function BreakdownTable({ groups, withRole, testid, hideTotalValue, search }) {
   const value = filtered.reduce((a, g) => a + g.value, 0);
   const cols = withRole ? 5 : 4;
   return (
-    <Card className="border-slate-200 overflow-x-auto">
-      <table className="w-full text-sm" data-testid={testid}>
-        <thead lang="tr" className="bg-slate-900 text-white text-xs uppercase tracking-wider">
+    <Card className="overflow-x-auto">
+      <table className="w-full text-[0.86rem] nx-head" data-testid={testid}>
+        <thead lang="tr">
           <tr>
             {withRole && <th className={TH}>Rol</th>}
             <th className={TH}>Personel</th>
@@ -172,43 +175,34 @@ export default function IncidentStats() {
 
   return (
     <div className="space-y-8">
-      <div className="flex items-end justify-between flex-wrap gap-4">
-        <div>
-          <div className="text-xs uppercase tracking-[0.18em] text-amber-600">Yalnızca Admin</div>
-          <h1 className="text-3xl font-semibold flex items-center gap-2"><BarChart3 className="w-7 h-7" /> Incident İstatistikleri</h1>
-          {stats && (
-            <p className="text-sm text-slate-500 mt-1" data-testid="stats-summary">
-              {scope} · <b>{stats.scope_count}</b> rapor · Toplam <b>${fmt(stats.scope_value)}</b>
-            </p>
-          )}
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Personel / subject ara…"
-              className="h-9 w-64 pl-8 pr-3 text-sm border border-slate-300 rounded-md bg-white focus:border-amber-400 focus:ring-2 focus:ring-amber-100 outline-none"
-              data-testid="stats-search" />
-          </div>
+      <PageHeader
+        icon={BarChart3}
+        eyebrow="Yönetim · Yalnızca admin"
+        title="Incident İstatistikleri"
+        description={stats && (
+          <span data-testid="stats-summary">{scope} · <b className="text-slate-800">{stats.scope_count}</b> rapor · Toplam <b className="text-slate-800">${fmt(stats.scope_value)}</b></span>
+        )}
+        filters={<>
+          <SearchBox value={search} onChange={setSearch} placeholder="Personel / subject ara…" testId="stats-search" />
           <Select value={year} onValueChange={(v) => { setYear(v); setMonth("all"); }}>
-            <SelectTrigger className="w-28 bg-white" data-testid="stats-year"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-28" data-testid="stats-year"><SelectValue /></SelectTrigger>
             <SelectContent>{(years.length ? years : [year]).map((y) => <SelectItem key={y} value={y}>{y}</SelectItem>)}</SelectContent>
           </Select>
           <Select value={month} onValueChange={setMonth}>
-            <SelectTrigger className="w-40 bg-white" data-testid="stats-month"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-40" data-testid="stats-month"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Tüm Yıl</SelectItem>
               {MONTHS.map((m, i) => <SelectItem key={m} value={`${year}-${String(i + 1).padStart(2, "0")}`}>{m}</SelectItem>)}
             </SelectContent>
           </Select>
-          <Button variant="outline" onClick={downloadPdf} disabled={downloading} data-testid="stats-pdf">
-            <FileDown className="w-4 h-4 mr-2" /> {downloading ? "İndiriliyor…" : "PDF İndir"}
+        </>}
+        actions={<>
+          <Button variant="outline" size="sm" onClick={downloadPdf} disabled={downloading} data-testid="stats-pdf">
+            <FileDown className="w-4 h-4 mr-2" /> {downloading ? "İndiriliyor…" : "PDF indir"}
           </Button>
-        </div>
-      </div>
+          <ReportActions kind="incident-stats" title={`Incident İstatistikleri · ${scope}`} extra={{ year, month: month !== "all" ? month : "" }} emailOnly />
+        </>}
+      />
 
       {stats && (
         <>

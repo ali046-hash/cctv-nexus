@@ -4,16 +4,21 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
-import { Trash2, UserPlus, Plus, KeyRound } from "lucide-react";
-import PasswordDialog from "@/components/PasswordDialog";
+import { Trash2, UserPlus, Plus, KeyRound, LogOut, Users as UsersIcon } from "lucide-react";
+import PasswordDialog, { PASSWORD_HINT, passwordProblem } from "@/components/PasswordDialog";
 import { toast } from "sonner";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import BackupPanel from "@/components/BackupPanel";
 import { useAuth } from "@/contexts/AuthContext";
 import { Navigate } from "react-router-dom";
+import PageHeader from "@/components/PageHeader";
+import ReportActions from "@/components/ReportActions";
+import { DateRange, SearchBox, highlight, useDebounced } from "@/components/ListFilters";
 
 export default function Users() {
   const { user } = useAuth();
+  const [q, setQ] = useState("");
+  const [range, setRange] = useState({ from: "", to: "" });
+  const dq = useDebounced(q);
   const [users, setUsers] = useState([]);
   const [pwUser, setPwUser] = useState(null);
   const [form, setForm] = useState({ username: "", password: "", name: "", role: "user" });
@@ -26,6 +31,8 @@ export default function Users() {
 
   const create = async (e) => {
     e.preventDefault();
+    const problem = passwordProblem(form.password);
+    if (problem) return toast.error(problem);
     try {
       await api.post("/auth/register", form);
       toast.success("User created");
@@ -41,6 +48,20 @@ export default function Users() {
     await api.delete(`/auth/users/${id}`);
     toast.success("Deleted");
     load();
+  };
+
+  // Ends every open session of the account at once (for your own account: all but this one)
+  const endSessions = async (u) => {
+    const self = u.id === user?.id;
+    if (!window.confirm(self
+      ? "Hesabınızın bu bilgisayar dışındaki bütün oturumları kapatılsın mı?"
+      : `'${u.username}' hesabının bütün açık oturumları kapatılsın mı? Kullanıcı tekrar giriş yapmak zorunda kalır.`)) return;
+    try {
+      const { data } = await api.post(`/auth/users/${u.id}/revoke-sessions`);
+      toast.success(`${data.revoked} oturum kapatıldı${data.kept_current ? " (bu oturum açık kaldı)" : ""}`);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Oturumlar kapatılamadı");
+    }
   };
 
   const addMember = async (e) => {
@@ -70,23 +91,39 @@ export default function Users() {
 
   if (user && user.role !== "admin") return <Navigate to="/incidents" replace />;
 
+  const qq = dq.trim().toLocaleLowerCase("tr-TR");
+  const shown = users.filter((u) => {
+    if (qq && !`${u.username} ${u.name || ""} ${u.role}`.toLocaleLowerCase("tr-TR").includes(qq)) return false;
+    const day = (u.created_at || "").slice(0, 10);
+    if (range.from && day < range.from) return false;
+    if (range.to && day > range.to) return false;
+    return true;
+  });
+
   return (
     <div className="space-y-6">
-      <div>
-        <div className="text-xs uppercase tracking-[0.18em] text-amber-600">Admin</div>
-        <h1 className="text-3xl font-semibold">Users</h1>
-        <p className="text-sm text-slate-500 mt-1">Create accounts for simultaneous access from multiple PCs.</p>
-      </div>
-      <Card className="border-slate-200">
+      <PageHeader
+        icon={UsersIcon}
+        eyebrow="Yönetim · Hesaplar"
+        title="Kullanıcılar"
+        description={`Birden çok bilgisayardan aynı anda erişim için hesaplar. Yeni kullanıcı ilk girişte kendi şifresini belirler (${PASSWORD_HINT.toLowerCase()})`}
+        filters={<>
+          <SearchBox value={q} onChange={setQ} placeholder="Ara: kullanıcı adı, ad, rol…" testId="users-search" />
+          <DateRange from={range.from} to={range.to} onChange={setRange} testId="users-dates" />
+        </>}
+        actions={<ReportActions kind="users" title="Kullanıcılar" filters={{ q: dq, ...range }} />}
+      />
+      <Card>
         <CardContent className="pt-6">
+          <div className="nx-eyebrow mb-3">Yeni kullanıcı</div>
           <form onSubmit={create} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
             <div>
               <Label>Username</Label>
               <Input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required placeholder="e.g. john" />
             </div>
             <div>
-              <Label>Password</Label>
-              <Input type="text" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required />
+              <Label>Geçici Şifre</Label>
+              <Input type="text" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required title={`${PASSWORD_HINT} Kullanıcı ilk girişte kendi şifresini belirler.`} />
             </div>
             <div>
               <Label>Full Name (optional)</Label>
@@ -109,27 +146,30 @@ export default function Users() {
         </CardContent>
       </Card>
 
-      <Card className="border-slate-200">
+      <Card className="overflow-hidden">
         <CardContent className="p-0">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
+          <table className="w-full text-[0.86rem] nx-table">
+            <thead>
               <tr>
-                <th className="px-4 py-3 text-left">Username</th>
-                <th className="px-4 py-3 text-left">Name</th>
-                <th className="px-4 py-3 text-left">Role</th>
-                <th className="px-4 py-3 text-left">Created</th>
-                <th className="px-4 py-3 text-left">Modül Yetkileri</th>
-                <th></th>
+                <th className="px-5 py-3.5 text-left">Kullanıcı adı</th>
+                <th className="px-4 py-3.5 text-left">Ad</th>
+                <th className="px-4 py-3.5 text-left">Rol</th>
+                <th className="px-4 py-3.5 text-left">Oluşturulma</th>
+                <th className="px-4 py-3.5 text-left">Modül Yetkileri</th>
+                <th className="px-4 py-3.5"></th>
               </tr>
             </thead>
             <tbody>
-              {users.map((u) => (
+              {shown.length === 0 && (
+                <tr><td colSpan={6} className="py-12 text-center text-slate-500">Bu filtrelerle kullanıcı yok.</td></tr>
+              )}
+              {shown.map((u) => (
                 <tr key={u.id} className="border-t border-slate-100">
-                  <td className="px-4 py-3 font-mono font-medium">{u.username}</td>
-                  <td className="px-4 py-3">{u.name}</td>
+                  <td className="px-5 py-3 font-mono font-semibold text-slate-900">{highlight(u.username, dq)}</td>
+                  <td className="px-4 py-3 text-slate-700">{highlight(u.name, dq)}</td>
                   <td className="px-4 py-3">
-                    <span className={`inline-block px-2 py-0.5 rounded text-xs ${u.role === "admin" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"}`}>
-                      {u.role}
+                    <span className={`nx-badge ${u.role === "admin" ? "nx-badge-gold" : "nx-badge-neutral"} plain`}>
+                      {u.role === "admin" ? "yönetici" : "kullanıcı"}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-500">{u.created_at?.slice(0, 10)}</td>
@@ -137,6 +177,9 @@ export default function Users() {
                     <ModuleToggles user={u} onChange={load} />
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <button onClick={() => endSessions(u)} className="text-slate-400 hover:text-violet-700 mr-3" title="Açık oturumları kapat" data-testid={`end-sessions-${u.username}`}>
+                      <LogOut className="w-4 h-4" />
+                    </button>
                     <button onClick={() => setPwUser(u)} className="text-slate-400 hover:text-slate-900 mr-3" title="Şifre sıfırla" data-testid={`reset-pw-${u.username}`}>
                       <KeyRound className="w-4 h-4" />
                     </button>
@@ -153,9 +196,9 @@ export default function Users() {
 
       {/* Surveillance Team Members management */}
       <div className="pt-4">
-        <div className="text-xs uppercase tracking-[0.18em] text-amber-600">Admin</div>
-        <h2 className="text-2xl font-semibold">Surveillance Team Members</h2>
-        <p className="text-sm text-slate-500 mt-1">
+        <div className="nx-eyebrow">Yönetim</div>
+        <h2 className="nx-title text-[1.4rem] mt-1">Surveillance Team Members</h2>
+        <p className="text-[0.86rem] text-slate-500 mt-1">
           Yeni başlayan personeli ekleyin veya ayrılanları silin. Bu liste Incident formundaki &quot;Surveillance Team Member&quot; seçeneklerini doldurur.
         </p>
       </div>
@@ -169,7 +212,7 @@ export default function Users() {
                 data-testid="team-member-input"
                 value={newMember}
                 onChange={(e) => setNewMember(e.target.value)}
-                placeholder="örn. A.B. veya SADULLAH KAYACUK"
+                placeholder="örn. E.S. veya SEVDA HANÇER"
               />
             </div>
             <Button type="submit" data-testid="team-member-add-btn" className="bg-slate-900 text-white hover:bg-slate-800">
@@ -210,9 +253,9 @@ export default function Users() {
 
       {/* ---- Lookup lists (admin-managed) ---- */}
       <div className="pt-4">
-        <div className="text-xs uppercase tracking-[0.18em] text-amber-600">Admin</div>
-        <h2 className="text-2xl font-semibold">Liste Yönetimi</h2>
-        <p className="text-sm text-slate-500 mt-1">
+        <div className="nx-eyebrow">Yönetim</div>
+        <h2 className="nx-title text-[1.4rem] mt-1">Liste Yönetimi</h2>
+        <p className="text-[0.86rem] text-slate-500 mt-1">
           Incident ve Blacklist formlarındaki açılır listelere eleman ekleyip silebilirsiniz.
         </p>
       </div>
@@ -229,7 +272,6 @@ export default function Users() {
         <LookupManager name="blacklist_talep_eden" title="Blacklist · Talep Eden" />
       </div>
 
-      <BackupPanel />
       <PasswordDialog open={!!pwUser} onOpenChange={(o) => !o && setPwUser(null)} targetUser={pwUser} />
     </div>
   );

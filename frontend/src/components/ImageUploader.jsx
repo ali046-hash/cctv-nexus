@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import api, { API } from "@/lib/api";
+import api from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { ImagePlus, X, Loader2, Eye } from "lucide-react";
 import { toast } from "sonner";
@@ -128,9 +128,31 @@ export default function ImageUploader({ value = [], onChange, readOnly = false, 
   );
 }
 
-export function authedUrl(id) {
-  const token = localStorage.getItem("auth_token");
-  return `${API}/uploads/${id}${token ? `?auth=${encodeURIComponent(token)}` : ""}`;
+/**
+ * Shows a stored photo. The file is fetched with the Authorization header and shown through a
+ * local blob: URL, so no access token ever appears in an image address or a server log.
+ */
+export function AuthedImage({ id, className = "", alt = "" }) {
+  const [blobUrl, setBlobUrl] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    let createdUrl = null;
+    (async () => {
+      try {
+        const r = await api.get(`/uploads/${id}?size=thumb`, { responseType: "blob" });
+        if (cancelled) return;
+        createdUrl = URL.createObjectURL(r.data);
+        setBlobUrl(createdUrl);
+      } catch {
+        /* the slot stays empty when the photo cannot be shown */
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [id]);
+  return blobUrl ? <img src={blobUrl} alt={alt} className={className} /> : null;
 }
 
 function Thumbnail({ id, onRemove, onPreview }) {
@@ -142,7 +164,8 @@ function Thumbnail({ id, onRemove, onPreview }) {
     let createdUrl = null;
     (async () => {
       try {
-        const r = await api.get(`/uploads/${id}`, { responseType: "blob" });
+        // the small preview; the full photo opens in the lightbox
+        const r = await api.get(`/uploads/${id}?size=thumb`, { responseType: "blob" });
         if (cancelled) return;
         createdUrl = URL.createObjectURL(r.data);
         setBlobUrl(createdUrl);

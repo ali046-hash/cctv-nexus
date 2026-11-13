@@ -2,11 +2,15 @@
 import asyncio
 import json
 import logging
+import os
+import time
 import uuid
 from typing import Callable, Dict, Set
 
 import jwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+import sessions
 
 logger = logging.getLogger(__name__)
 
@@ -59,23 +63,36 @@ def apply_ops(doc: dict, ops: list, can_edit_float: bool) -> dict:
     return sets
 
 
+AUTH_TIMEOUT_SEC = 10     # the first message must carry the token within this time
+# Open connections are re-checked this often (session ended, password changed, user removed),
+# whether the connection is idle or busy
+REVALIDATE_SEC = float(os.environ.get("WS_REVALIDATE_SEC") or 60)
+
+
 def build_router(db, jwt_secret: str, jwt_alg: str, user_allowed: Callable[[dict, str], bool]) -> APIRouter:
     router = APIRouter()
     rooms: Dict[str, Set[WebSocket]] = {}
     locks: Dict[str, asyncio.Lock] = {}
     focus: Dict[str, dict] = {}
 
-    async def _auth(token: str):
+    async def _auth_user(token: str):
+        """The same rules as the HTTP API: a valid access token, an existing user, the cashcount
+        module, no password change since the token was issued, and an open session."""
         try:
             payload = jwt.decode(token or "", jwt_secret, algorithms=[jwt_alg])
         except jwt.InvalidTokenError:
             return None
         if payload.get("type") != "access":
             return None
-        user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+        user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0, "password_hash": 0})
         if not user or not user_allowed(user, "cashcount"):
             return None
+        if user.get("pw_changed_at", 0) > payload.get("iat", 0):
+            return None
+        if not await sessions.is_active(db, payload.get("sid"), user["id"]):
+            return None
         return user
+
 
     async def _broadcast(rid: str, msg: dict, skip: WebSocket):
         data = json.dumps(msg)
@@ -91,8 +108,17 @@ def build_router(db, jwt_secret: str, jwt_alg: str, user_allowed: Callable[[dict
             rooms.get(rid, set()).discard(ws)
 
     @router.websocket("/api/ws/cashcount/{rid}")
-    async def cash_ws(ws: WebSocket, rid: str, auth: str = ""):
-        user = await _auth(auth)
+    async def cash_ws(ws: WebSocket, rid: str):
+        # The token is the first message ({"type": "auth", "token": ...}), so it never appears
+        # in the URL, the browser history or the server's access log.
+        await ws.accept()
+        try:
+            first = json.loads(await asyncio.wait_for(ws.receive_text(), timeout=AUTH_TIMEOUT_SEC))
+        except Exception:
+            await ws.close(code=4401)
+            return
+        token = first.get("token") if isinstance(first, dict) and first.get("type") == "auth" else None
+        user = await _auth_user(token)
         if not user:
             await ws.close(code=4401)
             return
@@ -100,7 +126,6 @@ def build_router(db, jwt_secret: str, jwt_alg: str, user_allowed: Callable[[dict
         if not doc:
             await ws.close(code=4404)
             return
-        await ws.accept()
         room = rooms.setdefault(rid, set())
         room.add(ws)
         cid = uuid.uuid4().hex[:8]
@@ -110,9 +135,23 @@ def build_router(db, jwt_secret: str, jwt_alg: str, user_allowed: Callable[[dict
         await ws.send_text(json.dumps({"type": "snapshot", "doc": doc, "focus": focus[rid]}))
         await _broadcast(rid, {"type": "presence", "count": len(room)}, None)
         is_admin = user.get("role") == "admin"
+        checked = time.monotonic()
         try:
             while True:
-                msg = json.loads(await ws.receive_text())
+                try:
+                    raw = await asyncio.wait_for(ws.receive_text(), timeout=REVALIDATE_SEC)
+                except asyncio.TimeoutError:
+                    raw = None
+                if time.monotonic() - checked >= REVALIDATE_SEC or raw is None:
+                    # An ended session, a password change or a removed user closes the connection,
+                    # also while it keeps sending edits
+                    if not await _auth_user(token):
+                        await ws.close(code=4401)
+                        break
+                    checked = time.monotonic()
+                if raw is None:
+                    continue
+                msg = json.loads(raw)
                 if msg.get("type") == "focus":
                     key = msg.get("key") if isinstance(msg.get("key"), str) else None
                     focus[rid][cid] = {"by": uname, "key": key}

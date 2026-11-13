@@ -32,7 +32,7 @@ export default function YearlyVisits({ year, lookups }) {
         </ResponsiveContainer>
       </div>
       <div className="border-2 border-slate-900 bg-white overflow-x-auto">
-        <table className="w-full text-sm" data-testid="yearly-table">
+        <table className="w-full text-sm nx-head" data-testid="yearly-table">
           <thead className="bg-slate-900 text-amber-400 text-xs">
             <tr>
               <th className="px-3 py-2 text-left">Ay</th>

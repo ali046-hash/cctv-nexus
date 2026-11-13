@@ -18,11 +18,63 @@ def test_health(client):
     assert client.get("/api/").json()["status"] == "ok"
 
 
-def test_cors_allows_credentialed_requests_from_other_pcs(client):
+def test_cors_allows_other_pcs_without_credentials(client):
     r = client.options("/api/auth/login", headers={
-        "Origin": "http://192.168.1.25:3000", "Access-Control-Request-Method": "POST"})
-    assert r.headers["access-control-allow-origin"] == "http://192.168.1.25:3000"
-    assert r.headers["access-control-allow-credentials"] == "true"
+        "Origin": "http://192.168.1.25:3000", "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type"})
+    assert r.status_code == 200
+    assert r.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-credentials" not in r.headers
+
+
+def test_cookie_is_not_accepted_for_auth(client, admin):
+    """Only the Authorization header authenticates, so forged cross-site requests carry nothing."""
+    token = admin["Authorization"][7:]
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "Kontrol2026x"})
+    assert "set-cookie" not in r.headers
+    client.cookies.set("access_token", token)
+    try:
+        assert client.get("/api/auth/me").status_code == 401
+    finally:
+        client.cookies.clear()
+
+
+def test_security_headers(client):
+    r = client.get("/api/")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["referrer-policy"] == "no-referrer"
+
+
+def test_forced_password_change_blocks_other_endpoints(client, admin):
+    r = client.post("/api/auth/register", headers=admin,
+                    json={"username": "yenipersonel", "password": "Gecici2026x", "name": "Yeni"})
+    assert r.status_code == 200
+    r = client.post("/api/auth/login", json={"username": "yenipersonel", "password": "Gecici2026x"})
+    assert r.json()["must_change_password"] is True
+    hdr = {"Authorization": f"Bearer {r.json()['token']}"}
+    assert client.get("/api/auth/me", headers=hdr).json()["must_change_password"] is True
+    assert client.get("/api/incidents", headers=hdr).status_code == 403
+    r = client.post("/api/auth/change-password", headers=hdr,
+                    json={"current_password": "Gecici2026x", "new_password": "Gecici2026x"})
+    assert r.status_code == 400  # same as the current password
+    r = client.post("/api/auth/change-password", headers=hdr,
+                    json={"current_password": "Gecici2026x", "new_password": "Kamera2026y"})
+    assert r.status_code == 200
+    hdr = {"Authorization": f"Bearer {r.json()['token']}"}
+    assert client.get("/api/auth/me", headers=hdr).json()["must_change_password"] is False
+    assert client.get("/api/incidents", headers=hdr).status_code == 200
+
+
+def test_password_policy(client, admin):
+    users = client.get("/api/auth/users", headers=admin).json()
+    uid = next(u["id"] for u in users if u["username"] == "yenipersonel")
+    for weak in ("abc12", "abcdefgh", "12345678", "admin123", "Yenipersonel1"):
+        r = client.put(f"/api/auth/users/{uid}/password", headers=admin, json={"new_password": weak})
+        assert r.status_code == 400, weak
+    for weak in ("kisa1", "sadeceharf"):
+        r = client.post("/api/auth/register", headers=admin, json={"username": "zayif", "password": weak})
+        assert r.status_code == 400, weak
 
 
 def test_unauthenticated_is_rejected(client):
@@ -49,16 +101,18 @@ def test_admin_reset_clears_lockout(client, admin):
     users = client.get("/api/auth/users", headers=admin).json()
     uid = next(u["id"] for u in users if u["username"] == "lockme")
     assert client.put(f"/api/auth/users/{uid}/password", headers=admin, json={"new_password": "newpass1"}).status_code == 200
-    assert client.post("/api/auth/login", json={"username": "lockme", "password": "newpass1"}).status_code == 200
+    r = client.post("/api/auth/login", json={"username": "lockme", "password": "newpass1"})
+    assert r.status_code == 200
+    assert r.json()["must_change_password"] is True  # temporary password from the admin
 
 
 def test_change_password_revokes_old_token(client, make_user):
     hdr, _ = make_user("pwuser")
-    r = client.post("/api/auth/change-password", headers=hdr, json={"current_password": "wrong", "new_password": "abcdef"})
+    r = client.post("/api/auth/change-password", headers=hdr, json={"current_password": "wrong", "new_password": "abcdef12"})
     assert r.status_code == 400
     import time
     time.sleep(1.1)  # token iat has 1s resolution
-    r = client.post("/api/auth/change-password", headers=hdr, json={"current_password": "secret123", "new_password": "abcdef"})
+    r = client.post("/api/auth/change-password", headers=hdr, json={"current_password": "secret123", "new_password": "abcdef12"})
     assert r.status_code == 200
     assert client.get("/api/auth/me", headers=hdr).status_code == 401
     new_hdr = {"Authorization": f"Bearer {r.json()['token']}"}
@@ -67,9 +121,9 @@ def test_change_password_revokes_old_token(client, make_user):
 
 def test_register_validation_and_admin_only(client, admin, make_user):
     hdr, _ = make_user("plainuser")
-    assert client.post("/api/auth/register", headers=hdr, json={"username": "x", "password": "y"}).status_code == 403
-    assert client.post("/api/auth/register", headers=admin, json={"username": "has space", "password": "y"}).status_code == 400
-    assert client.post("/api/auth/register", headers=admin, json={"username": "plainuser", "password": "y"}).status_code == 400
+    assert client.post("/api/auth/register", headers=hdr, json={"username": "x", "password": "Gecici2026x"}).status_code == 403
+    assert client.post("/api/auth/register", headers=admin, json={"username": "has space", "password": "Gecici2026x"}).status_code == 400
+    assert client.post("/api/auth/register", headers=admin, json={"username": "plainuser", "password": "Gecici2026x"}).status_code == 400
     assert client.get("/api/auth/users", headers=hdr).status_code == 403
 
 
@@ -162,7 +216,8 @@ def test_cashcount_lifecycle(client, admin):
 def test_cashcount_live_websocket(client, admin):
     doc = client.post("/api/cashcounts", headers=admin, json={"date": "2026-10-30"}).json()
     token = admin["Authorization"][7:]
-    with client.websocket_connect(f"/api/ws/cashcount/{doc['id']}?auth={token}") as ws:
+    with client.websocket_connect(f"/api/ws/cashcount/{doc['id']}") as ws:
+        ws.send_text(json.dumps({"type": "auth", "token": token}))  # the token is never in the URL
         snap = json.loads(ws.receive_text())
         assert snap["type"] == "snapshot"
         ws.send_text(json.dumps({"type": "ops", "ops": [{"key": "BJ-2", "field": "plaque", "sub": "25", "value": 4}]}))
@@ -228,14 +283,15 @@ def test_uploads(client, admin, make_user):
     assert r.status_code == 200, r.text
     fid = r.json()["id"]
     assert client.post("/api/uploads", headers=admin, files={"file": ("x.exe", b"MZ", "application/octet-stream")}).status_code == 400
-    token = admin["Authorization"][7:]
-    got = client.get(f"/api/uploads/{fid}?auth={token}")
+    got = client.get(f"/api/uploads/{fid}", headers=admin)
     assert got.status_code == 200 and got.content == PNG_1PX
+    token = admin["Authorization"][7:]
+    assert client.get(f"/api/uploads/{fid}?auth={token}").status_code == 401  # query token refused
     assert client.get(f"/api/uploads/{fid}").status_code == 401
     other, _ = make_user("uploader2")
     assert client.delete(f"/api/uploads/{fid}", headers=other).status_code == 403
     assert client.delete(f"/api/uploads/{fid}", headers=admin).status_code == 200
-    assert client.get(f"/api/uploads/{fid}?auth={token}").status_code == 404
+    assert client.get(f"/api/uploads/{fid}", headers=admin).status_code == 404
 
 
 def test_backups(client, admin, make_user):
@@ -296,10 +352,10 @@ def test_dealer_point_formula():
 def test_manager_shifts(client, admin, make_user):
     doc = client.get("/api/manager-shifts/2026-12", headers=admin).json()
     assert doc["month"] == "2026-12" and doc["managers"] == []
-    doc = client.post("/api/manager-shifts/2026-12/managers", headers=admin, json={"name": "  erdem   özkan "}).json()
-    doc = client.post("/api/manager-shifts/2026-12/managers", headers=admin, json={"name": "MURAT ÖZGÜR"}).json()
-    assert [m["name"] for m in doc["managers"]] == ["ERDEM ÖZKAN", "MURAT ÖZGÜR"]
-    assert client.post("/api/manager-shifts/2026-12/managers", headers=admin, json={"name": "Erdem Özkan"}).status_code == 400
+    doc = client.post("/api/manager-shifts/2026-12/managers", headers=admin, json={"name": "  tolga   nalçacı "}).json()
+    doc = client.post("/api/manager-shifts/2026-12/managers", headers=admin, json={"name": "UMUT COŞKUN"}).json()
+    assert [m["name"] for m in doc["managers"]] == ["TOLGA NALÇACI", "UMUT COŞKUN"]
+    assert client.post("/api/manager-shifts/2026-12/managers", headers=admin, json={"name": "Tolga Nalçacı"}).status_code == 400
     erdem, murat = doc["managers"]
 
     def cell(mid, day, tin, tout):
@@ -319,20 +375,36 @@ def test_manager_shifts(client, admin, make_user):
     assert "02" not in client.get("/api/manager-shifts/2026-12", headers=admin).json()["entries"][erdem["id"]]
 
     doc = client.put("/api/manager-shifts/2026-12/order", headers=admin, json={"ids": [murat["id"], erdem["id"]]}).json()
-    assert [m["name"] for m in doc["managers"]] == ["MURAT ÖZGÜR", "ERDEM ÖZKAN"]
+    assert [m["name"] for m in doc["managers"]] == ["UMUT COŞKUN", "TOLGA NALÇACI"]
     assert is_pdf(client.get("/api/manager-shifts/2026-12/pdf", headers=admin))
     assert client.get("/api/manager-shifts/2026-13", headers=admin).status_code == 400
 
-    # roster carries over to a new month, without the hours
+    # roster carries over to a new month, without the hours; looking at it or printing it saves nothing
     nxt = client.get("/api/manager-shifts/2027-01", headers=admin).json()
-    assert [m["name"] for m in nxt["managers"]] == ["MURAT ÖZGÜR", "ERDEM ÖZKAN"] and nxt["entries"] == {}
+    assert [m["name"] for m in nxt["managers"]] == ["UMUT COŞKUN", "TOLGA NALÇACI"] and nxt["entries"] == {}
+    assert nxt["saved"] is False
+    assert client.get("/api/manager-shifts/2027-01", headers=admin).json()["managers"] == nxt["managers"]  # same ids
+    assert is_pdf(client.get("/api/manager-shifts/2027-01/pdf", headers=admin))
+    assert client.put("/api/manager-shifts/2027-01/order", headers=admin,
+                      json={"ids": [m["id"] for m in nxt["managers"]]}).status_code == 200  # unchanged order
+    first = nxt["managers"][0]["id"]
+    assert client.put("/api/manager-shifts/2027-01/cell", headers=admin,
+                      json={"manager_id": first, "day": 1, "time_in": "", "time_out": ""}).status_code == 200
+    months = [m["month"] for m in client.get("/api/manager-shifts/months", headers=admin).json()]
+    assert "2027-01" not in months and months[0] == "2026-12"
+    # the first real change saves the month, with the ids that were shown
+    assert client.put("/api/manager-shifts/2027-01/cell", headers=admin,
+                      json={"manager_id": first, "day": 1, "time_in": "08:00", "time_out": "16:00"}).status_code == 200
+    saved = client.get("/api/manager-shifts/2027-01", headers=admin).json()
+    assert "saved" not in saved and saved["managers"] == nxt["managers"]
+    assert saved["entries"][first]["01"]["in"] == "08:00"
     months = [m["month"] for m in client.get("/api/manager-shifts/months", headers=admin).json()]
     assert months[:2] == ["2027-01", "2026-12"]
 
     hdr, _ = make_user("mgruser")
     assert client.delete(f"/api/manager-shifts/2026-12/managers/{erdem['id']}", headers=hdr).status_code == 403
     doc = client.delete(f"/api/manager-shifts/2026-12/managers/{erdem['id']}", headers=admin).json()
-    assert [m["name"] for m in doc["managers"]] == ["MURAT ÖZGÜR"] and erdem["id"] not in doc["entries"]
+    assert [m["name"] for m in doc["managers"]] == ["UMUT COŞKUN"] and erdem["id"] not in doc["entries"]
 
 
 def test_shift_minutes_formula():

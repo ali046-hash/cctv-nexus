@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { API } from "@/lib/api";
+import { wsUrl } from "@/lib/api";
 
 const ROOT = ["date", "rates", "slot_drop", "slot_result", "cash_game_result", "notes"];
 const FIELDS = [
@@ -113,11 +113,14 @@ export function useLiveCash({ id, enabled, form, setForm, docToForm, gamesRef })
     let closed = false;
     let retry = null;
     const connect = () => {
-      const token = localStorage.getItem("auth_token") || "";
-      const url = `${API.replace(/^http/, "ws")}/ws/cashcount/${id}?auth=${encodeURIComponent(token)}`;
+      // The token is sent as the first message, never in the address
+      const url = wsUrl(`/ws/cashcount/${id}`);
       const ws = new WebSocket(url);
       wsRef.current = ws;
-      ws.onopen = () => setConnected(true);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: "auth", token: localStorage.getItem("auth_token") || "" }));
+        setConnected(true);
+      };
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot") {

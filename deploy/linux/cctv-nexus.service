@@ -1,0 +1,37 @@
+# CCTV NEXUS web application on an Ubuntu server (systemd).
+#
+#   sudo cp deploy/linux/cctv-nexus.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now cctv-nexus
+#
+# Expects: the application in /opt/cctv-nexus (backend + frontend/build), its Python environment in
+# /opt/cctv-nexus/backend/.venv, settings in /etc/cctv-nexus/app.env (readable by root and the
+# cctv user only), data in /var/lib/cctv-nexus, MongoDB from the mongodb-org package (mongod.service).
+# Starts after MongoDB, waits until the database accepts writes, restarts when it exits.
+[Unit]
+Description=CCTV NEXUS
+Wants=network-online.target
+After=network-online.target mongod.service
+Requires=mongod.service
+
+[Service]
+Type=simple
+User=cctv
+Group=cctv
+WorkingDirectory=/opt/cctv-nexus/backend
+Environment=CCTV_ENV_FILE=/etc/cctv-nexus/app.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/cctv-nexus/backend/.venv/bin/python -s run.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# Hardening: the app writes only to its data folder
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cctv-nexus
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

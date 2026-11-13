@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import api from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
+import Pager, { PAGE_SIZE } from "@/components/Pager";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,9 +13,12 @@ import {
 import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { Search, X, Plus, Trash2, Eye, Building2, UserRound, ArrowLeft, Image as ImageIcon, Pencil } from "lucide-react";
+import { X, Plus, Trash2, Eye, Building2, UserRound, ArrowLeft, Image as ImageIcon, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import ImageUploader from "@/components/ImageUploader";
+import PageHeader from "@/components/PageHeader";
+import ReportActions from "@/components/ReportActions";
+import { DateRange, SearchBox } from "@/components/ListFilters";
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
 const nowStr = () => new Date().toTimeString().slice(0, 5);
@@ -54,22 +58,40 @@ export default function CctvLog() {
   const { user } = useAuth();
 
   const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
   const [query, setQuery] = useState("");
-  const [fDate, setFDate] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [range, setRange] = useState({ from: "", to: "" });
   const [fShift, setFShift] = useState("all");
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM());
   const [saving, setSaving] = useState(false);
 
+  // The search box waits for a short pause in typing; the server then searches every record
+  useEffect(() => {
+    const t = setTimeout(() => { setDebouncedQuery(query.trim()); setPage(0); }, 300);
+    return () => clearTimeout(t);
+  }, [query]);
+  useEffect(() => { setPage(0); }, [category]);
+
   const load = useCallback(async () => {
     try {
-      const r = await api.get("/logs", { params: { category } });
+      const params = { category, skip: page * PAGE_SIZE, limit: PAGE_SIZE };
+      if (debouncedQuery) params.q = debouncedQuery;
+      if (range.from) params.date_from = range.from;
+      if (range.to) params.date_to = range.to;
+      if (fShift !== "all") params.shift = fShift;
+      const r = await api.get("/logs", { params });
       setRows(r.data);
+      setTotal(Number(r.headers["x-total-count"] || 0));
+      if (r.data.length === 0 && page > 0) setPage(page - 1);
     } catch {
       setRows([]);
+      setTotal(0);
     }
-  }, [category]);
+  }, [category, page, debouncedQuery, range.from, range.to, fShift]);
   useEffect(() => { load(); }, [load]);
 
   const openCreate = () => {
@@ -129,16 +151,6 @@ export default function CctvLog() {
     }
   };
 
-  const filtered = useMemo(() => {
-    const base = rows.filter((r) => (!fDate || r.date === fDate) && (fShift === "all" || r.shift === fShift));
-    if (!query.trim()) return base;
-    const q = query.toLowerCase();
-    return base.filter((r) =>
-      [r.message, r.location, r.created_by, r.date]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q))
-    );
-  }, [rows, query, fDate, fShift]);
 
   return (
     <div className="space-y-5">
@@ -151,72 +163,58 @@ export default function CctvLog() {
         <ArrowLeft className="w-3.5 h-3.5" /> CCTV Log Panosu
       </button>
 
-      <div className="flex items-end justify-between gap-4 flex-wrap">
-        <div>
-          <div className="text-xs uppercase tracking-[0.18em] text-amber-600">Surveillance</div>
-          <h1 className={`text-3xl font-semibold flex items-center gap-2 ${meta.color}`}>
-            <Icon className="w-7 h-7" /> {meta.label}
-          </h1>
-          <div className="text-xs text-slate-500 mt-1">
-            Showing <b>{filtered.length}</b> of <b>{rows.length}</b> items.
-          </div>
-        </div>
-        <Button
-          data-testid="create-log-btn"
-          onClick={openCreate}
-          className="bg-emerald-600 hover:bg-emerald-700 text-white"
-        >
-          <Plus className="w-4 h-4 mr-2" /> Create Log
-        </Button>
-      </div>
-
-      <div className="flex justify-center" data-testid="log-searchbar">
-        <div className="w-full max-w-3xl flex items-center gap-2 bg-white border border-slate-300 rounded-full shadow-sm px-4 py-1.5 focus-within:ring-2 focus-within:ring-amber-400">
-          <Search className="w-4 h-4 text-slate-400 shrink-0" />
-          <input data-testid="log-search" value={query} onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ara: user, date, info…" className="flex-1 min-w-0 bg-transparent outline-none text-sm h-8" />
-          <div className="h-6 w-px bg-slate-200" />
-          <input data-testid="log-filter-date" type="date" value={fDate} onChange={(e) => setFDate(e.target.value)}
-            className="bg-transparent outline-none text-xs text-slate-600 h-8" />
-          <div className="h-6 w-px bg-slate-200" />
-          <select data-testid="log-filter-shift" value={fShift} onChange={(e) => setFShift(e.target.value)}
-            className="bg-transparent outline-none text-xs text-slate-600 h-8">
-            <option value="all">Tüm Vardiyalar</option>
-            {SHIFTS.map((x) => <option key={x} value={x}>{x}</option>)}
-          </select>
-          {(query || fDate || fShift !== "all") && (
-            <button type="button" data-testid="log-filter-clear" title="Temizle"
-              onClick={() => { setQuery(""); setFDate(""); setFShift("all"); }} className="text-slate-400 hover:text-slate-900">
-              <X className="w-4 h-4" />
-            </button>
+      <PageHeader
+        icon={Icon}
+        eyebrow="Surveillance · CCTV Log"
+        title={meta.label}
+        description={<>Toplam <b className="text-slate-800">{total}</b> kayıt · sayfada {rows.length}</>}
+        filters={<>
+          <SearchBox value={query} onChange={setQuery} placeholder="Ara: kullanıcı, tarih, bilgi…" testId="log-search" />
+          <DateRange from={range.from} to={range.to} onChange={(v) => { setPage(0); setRange(v); }} testId="log-dates" />
+          <label className="nx-field">
+            <select data-testid="log-filter-shift" value={fShift} onChange={(e) => { setPage(0); setFShift(e.target.value); }}
+                    className="nx-bare bg-transparent outline-none text-[0.84rem]" aria-label="Vardiya">
+              <option value="all">Tüm vardiyalar</option>
+              {SHIFTS.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </label>
+          {(query || range.from || range.to || fShift !== "all") && (
+            <Button type="button" variant="ghost" size="sm" data-testid="log-filter-clear"
+                    onClick={() => { setQuery(""); setDebouncedQuery(""); setPage(0); setRange({ from: "", to: "" }); setFShift("all"); }}>
+              <X className="w-4 h-4 mr-1" /> Temizle
+            </Button>
           )}
-        </div>
-      </div>
+        </>}
+        actions={<>
+          <ReportActions kind="logs" title={`CCTV Log · ${meta.label}`} filters={{ q: debouncedQuery, ...range }} extra={{ category }} />
+          <Button data-testid="create-log-btn" onClick={openCreate} className="bg-slate-900 text-white hover:bg-slate-800">
+            <Plus className="w-4 h-4 mr-2" /> Create Log
+          </Button>
+        </>}
+      />
 
-      {/* Simple table */}
-      <div className="border border-slate-200 rounded overflow-hidden bg-white">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 text-slate-600 text-xs uppercase tracking-wider">
+      <div className="nx-card overflow-hidden">
+        <table className="w-full text-[0.86rem] nx-table">
+          <thead>
             <tr>
-              <th className="px-3 py-2 text-left w-40">kullanıcı (User)</th>
-              <th className="px-3 py-2 text-left w-28">Date</th>
-              <th className="px-3 py-2 text-left w-20">time</th>
-              <th className="px-3 py-2 text-left w-28">shift</th>
-              <th className="px-3 py-2 text-left">info</th>
-              <th className="px-3 py-2 text-center w-14">pic</th>
-              <th className="px-3 py-2 text-right w-24"></th>
+              <th className="px-4 py-3.5 text-left w-40">Kullanıcı</th>
+              <th className="px-4 py-3.5 text-left w-28">Tarih</th>
+              <th className="px-4 py-3.5 text-left w-20">Saat</th>
+              <th className="px-4 py-3.5 text-left w-28">Vardiya</th>
+              <th className="px-4 py-3.5 text-left">Bilgi</th>
+              <th className="px-4 py-3.5 text-center w-14">Foto</th>
+              <th className="px-4 py-3.5 text-right w-24"></th>
             </tr>
-
           </thead>
           <tbody>
-            {filtered.length === 0 && (
+            {rows.length === 0 && (
               <tr>
                 <td colSpan={7} className="py-10 text-center text-slate-400">
                   Henüz kayıt yok. Yukarıdan <b>Create Log</b> ile ekleyin.
                 </td>
               </tr>
             )}
-            {filtered.map((r) => {
+            {rows.map((r) => {
               const canEdit = r.created_by === user?.username || user?.role === "admin";
               return (
                 <tr
@@ -225,16 +223,17 @@ export default function CctvLog() {
                   onClick={() => canEdit && openEdit(r)}
                   className={`border-t border-slate-100 hover:bg-amber-50/40 ${canEdit ? "cursor-pointer" : ""}`}
                 >
-                  <td className="px-3 py-2 font-medium uppercase text-slate-800">{r.created_by}</td>
-                  <td className="px-3 py-2 text-slate-600">{r.date}</td>
-                  <td className="px-3 py-2 text-slate-600 tabular-nums">{r.time}</td>
-                  <td className="px-3 py-2">
-                    {r.shift && (
-                      <span className={`inline-block text-[11px] px-2 py-0.5 rounded ${meta.pillBg}`}>{r.shift}</span>
+                  <td className="px-4 py-3 font-semibold uppercase text-slate-800">{r.created_by}</td>
+                  <td className="px-4 py-3 text-slate-700 nx-num">{r.date}</td>
+                  <td className="px-4 py-3 text-slate-600 nx-num">{r.time}</td>
+                  <td className="px-4 py-3">
+                    {r.shift && <span className="nx-badge nx-badge-neutral plain">{r.shift}</span>}
+                    {r.priority && r.priority !== "Normal" && (
+                      <span className={`nx-badge ml-1 ${r.priority === "Urgent" ? "nx-badge-danger" : "nx-badge-warning"}`}>{r.priority}</span>
                     )}
                   </td>
-                  <td className="px-3 py-2 text-slate-800"><div className="max-w-[520px] break-words whitespace-pre-wrap">{r.message}</div></td>
-                  <td className="px-3 py-2 text-center">
+                  <td className="px-4 py-3 text-slate-800"><div className="max-w-[38rem] break-words whitespace-pre-wrap">{r.message}</div></td>
+                  <td className="px-4 py-3 text-center">
                     {r.images?.length > 0 && (
                       <span className="inline-flex items-center gap-1 text-slate-500" title={`${r.images.length} photo(s)`}>
                         <ImageIcon className="w-4 h-4" />
@@ -271,6 +270,7 @@ export default function CctvLog() {
             })}
           </tbody>
         </table>
+        <Pager page={page} total={total} shown={rows.length} onPage={setPage} />
       </div>
 
       {/* === Dialog form === */}

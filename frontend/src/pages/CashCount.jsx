@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import StatCard, { STAT_ICONS } from "@/components/StatCard";
 import api from "@/lib/api";
@@ -9,26 +9,37 @@ import { Plus, Trash2, Wallet, Download } from "lucide-react";
 import { toast } from "sonner";
 import { TID } from "@/constants/testIds";
 import MonthTabs, { currentMonth } from "@/components/MonthTabs";
+import PageHeader from "@/components/PageHeader";
+import ReportActions from "@/components/ReportActions";
+import { DateRange, SearchBox, filterParams, highlight, useDebounced } from "@/components/ListFilters";
 
 export default function CashCount() {
   const [rows, setRows] = useState([]);
   const [month, setMonth] = useState(currentMonth());
   const [downloading, setDownloading] = useState(false);
+  const [q, setQ] = useState("");
+  const [range, setRange] = useState({ from: "", to: "" });
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
+  const dq = useDebounced(q);
+  const rangeOn = Boolean(range.from || range.to);
 
-  const load = (m) => {
-    if (!m) return;
-    api.get(`/cashcounts?month=${m}`).then((r) => setRows(r.data)).catch(() => setRows([]));
-  };
-  useEffect(() => { load(month); }, [month]);
+  const load = useCallback(() => {
+    const p = filterParams({ q: dq, from: range.from, to: range.to });
+    if (!rangeOn) {
+      if (!month) return;
+      p.set("month", month);
+    }
+    api.get(`/cashcounts?${p.toString()}`).then((r) => setRows(r.data)).catch(() => setRows([]));
+  }, [dq, range.from, range.to, rangeOn, month]);
+  useEffect(() => { load(); }, [load]);
 
   const del = async (id) => {
-    if (!window.confirm("Delete?")) return;
+    if (!window.confirm("Bu Cash Count silinsin mi?")) return;
     await api.delete(`/cashcounts/${id}`);
-    toast.success("Deleted");
-    load(month);
+    toast.success("Silindi");
+    load();
   };
 
   const downloadMonthly = async () => {
@@ -73,37 +84,31 @@ export default function CashCount() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-end justify-between">
-        <div>
-          <div className="text-xs uppercase tracking-[0.18em] text-amber-600">Operations</div>
-          <h1 className="text-3xl font-semibold flex items-center gap-2">
-            <Wallet className="w-7 h-7" /> Cash Count
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">Fill · Credit · Drop · Result · Hold</p>
-        </div>
-        <Button
-          data-testid={TID.newCashBtn}
-          onClick={() => navigate("/cash-count/new")}
-          className="bg-slate-900 text-white hover:bg-slate-800"
-        >
-          <Plus className="w-4 h-4 mr-2" /> New Cash Count
-        </Button>
-      </div>
+      <PageHeader
+        icon={Wallet}
+        eyebrow="Operations · Kasa sayımı"
+        title="Cash Count"
+        description="Fill · Credit · Drop · Result · Hold"
+        filters={<>
+          <SearchBox value={q} onChange={setQ} placeholder="Ara: tarih, not, kaydeden…" testId="cash-search" />
+          <DateRange from={range.from} to={range.to} onChange={setRange} testId="cash-dates" />
+        </>}
+        actions={<>
+          <ReportActions kind="cashcounts" title="Cash Count Kayıtları" filters={{ q: dq, ...range }} extra={rangeOn ? {} : { month }} />
+          {!rangeOn && (
+            <Button variant="outline" size="sm" onClick={downloadMonthly} disabled={downloading || rows.length === 0} data-testid="cashcounts-monthly-download">
+              <Download className="w-4 h-4 mr-2" /> {downloading ? "İndiriliyor…" : "Aylık rapor"}
+            </Button>
+          )}
+          <Button data-testid={TID.newCashBtn} onClick={() => navigate("/cash-count/new")} className="bg-slate-900 text-white hover:bg-slate-800">
+            <Plus className="w-4 h-4 mr-2" /> New Cash Count
+          </Button>
+        </>}
+      />
 
-      <MonthTabs endpoint="/cashcounts/months" value={month} onChange={setMonth} />
-
-      <div className="flex justify-end">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={downloadMonthly}
-          disabled={downloading || rows.length === 0}
-          data-testid="cashcounts-monthly-download"
-        >
-          <Download className="w-4 h-4 mr-2" />
-          {downloading ? "İndiriliyor…" : "Aylık Raporu İndir"}
-        </Button>
-      </div>
+      {rangeOn
+        ? <span className="nx-badge nx-badge-gold" data-testid="range-active">Tarih aralığı: {range.from || "…"} – {range.to || "…"}</span>
+        : <MonthTabs endpoint="/cashcounts/months" value={month} onChange={setMonth} />}
 
       {/* Month summary */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -114,28 +119,30 @@ export default function CashCount() {
         <CashStat label="Aylık Slot Drop" value={totals.slotDrop} accent="slot" />
         <CashStat label="Aylık Slot Result" value={totals.slotResult} accent={totals.slotResult >= 0 ? "emerald" : "red"} />
       </div>
-      <div className="grid">
-        <div className="night-keep rounded-lg border-2 border-amber-400 bg-gradient-to-br from-slate-900 to-slate-800 text-amber-300 px-6 py-4 grid grid-cols-3 items-center gap-4">
-          <div className="text-sm uppercase tracking-[0.22em] font-semibold">Toplam Casino Result ({month})</div>
-          <div className="text-center border-l border-r border-amber-400/40 px-4">
-            <div className="text-xs uppercase tracking-[0.22em] font-semibold text-amber-200">Toplam Drop (LG + Slot)</div>
-            <div className="text-3xl font-bold tabular-nums" data-testid="monthly-total-drop">
-              ${(totals.drop + totals.slotDrop).toLocaleString("tr-TR", { maximumFractionDigits: 0 })}
-            </div>
+      <div className="nx-card border-2 !border-amber-500/60 px-7 py-5 grid grid-cols-3 items-center gap-4"
+           style={{ background: "linear-gradient(120deg, rgb(var(--nx-gold) / 0.12), rgb(var(--nx-surface)) 55%)" }}>
+        <div>
+          <div className="nx-eyebrow">Toplam Casino Result</div>
+          <div className="text-[0.86rem] text-slate-600 mt-1">{rangeOn ? `${range.from || "…"} – ${range.to || "…"}` : month}</div>
+        </div>
+        <div className="text-center border-l border-r border-amber-500/30 px-4">
+          <div className="text-[0.68rem] uppercase tracking-[0.18em] font-semibold text-slate-500">Toplam Drop (LG + Slot)</div>
+          <div className="text-[1.9rem] font-bold nx-num text-slate-900" data-testid="monthly-total-drop">
+            ${(totals.drop + totals.slotDrop).toLocaleString("tr-TR", { maximumFractionDigits: 0 })}
           </div>
-          <div className={`text-right pl-4 ${totalCasino < 0 ? "text-rose-400" : ""}`}>
-            <div className="text-xs uppercase tracking-[0.22em] font-semibold text-amber-200" data-testid="monthly-total-casino-label">Toplam Result (LG + Slot Result)</div>
-            <div className="text-3xl font-bold tabular-nums" data-testid="monthly-total-casino">
+        </div>
+        <div className="text-right pl-4">
+          <div className="text-[0.68rem] uppercase tracking-[0.18em] font-semibold text-slate-500" data-testid="monthly-total-casino-label">Toplam Result (LG + Slot Result)</div>
+          <div className={`text-[1.9rem] font-bold nx-num ${totalCasino < 0 ? "text-rose-600" : "text-amber-600"}`} data-testid="monthly-total-casino">
             ${totalCasino.toLocaleString("tr-TR", { maximumFractionDigits: 0 })}
-            </div>
           </div>
         </div>
       </div>
 
-      <Card className="border-slate-200">
+      <Card className="overflow-hidden">
         <CardContent className="p-0">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-600 uppercase text-xs tracking-wider">
+          <table className="w-full text-[0.86rem] nx-table">
+            <thead>
               <tr>
                 <th className="px-4 py-3 text-left">Date</th>
                 <th className="px-4 py-3 text-right">Total Fill</th>
@@ -150,7 +157,7 @@ export default function CashCount() {
             </thead>
             <tbody>
               {rows.length === 0 && (
-                <tr><td colSpan="9" className="text-center py-12 text-slate-400">Bu ay için kayıt yok.</td></tr>
+                <tr><td colSpan="9" className="text-center py-16 text-slate-500">{rangeOn || dq ? "Bu filtrelerle kayıt bulunamadı." : "Bu ay için kayıt yok."}</td></tr>
               )}
               {rows.map((r) => {
                 const t = compute(r);
@@ -162,7 +169,7 @@ export default function CashCount() {
                     onClick={() => navigate(`/cash-count/${r.id}`)}
                     className="border-t border-slate-100 hover:bg-amber-50/40 cursor-pointer"
                   >
-                    <td className="px-4 py-3 font-medium">{r.date}</td>
+                    <td className="px-4 py-3 font-semibold text-slate-900 nx-num">{highlight(r.date, dq)}</td>
                     <td className="px-4 py-3 text-right tabular-nums">{money(t.f)}</td>
                     <td className="px-4 py-3 text-right tabular-nums">{money(t.c)}</td>
                     <td className="px-4 py-3 text-right tabular-nums">{money(t.d)}</td>

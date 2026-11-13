@@ -185,7 +185,6 @@ export default function TipCountForm() {
     if (!report?.id) { toast.error("Save first"); return; }
     const token = localStorage.getItem("auth_token");
     fetch(`${API}/tipcounts/${report.id}/excel`, {
-      credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     }).then((r) => r.blob()).then((blob) => {
       const link = document.createElement("a");

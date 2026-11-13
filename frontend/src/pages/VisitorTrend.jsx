@@ -9,6 +9,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Cell, ReferenceLine } from "recharts";
 import { TrendingUp, FileDown, ArrowUpRight, ArrowDownRight, AlertTriangle, Calendar } from "lucide-react";
 import { toast } from "sonner";
+import PageHeader from "@/components/PageHeader";
+import ReportActions from "@/components/ReportActions";
+import { SearchBox } from "@/components/ListFilters";
 
 // Unusual-entry check: a day's visitor count is compared with the median of the
 // other entered days (this month + previous month). Below LOW× or above HIGH× → warning.
@@ -85,30 +88,44 @@ export default function VisitorTrend() {
   const lookups = useLookups();
   const [view, setView] = useState("month");
   const [month, setMonth] = useState(currentMonth());
+  const [q, setQ] = useState("");
 
   const pickMonth = (m) => { setMonth(m); setView("month"); };
 
   return (
     <div className="space-y-5" data-testid="visitor-trend-page">
-      <div className="flex items-end justify-between gap-4 flex-wrap">
-        <h1 className="text-3xl font-semibold flex items-center gap-2"><TrendingUp className="w-7 h-7 text-amber-500" /> Player Visit</h1>
-        <div className="inline-flex rounded-lg border-2 border-slate-300 bg-white p-0.5" data-testid="visitor-view-toggle">
-          {[["month", "Aylık"], ["year", "Yıllık"]].map(([k, label]) => (
-            <button key={k} type="button" onClick={() => setView(k)} data-testid={`visitor-view-${k}`}
-              className={`px-4 py-1.5 text-sm rounded-md font-semibold ${view === k ? "bg-slate-900 text-amber-400" : "text-slate-600 hover:bg-slate-100"}`}>
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <PageHeader
+        icon={TrendingUp}
+        eyebrow="Operations · Ziyaretçi"
+        title="Player Visit"
+        description="Günlük ziyaretçi sayısı ve kişi başı kazanç / kayıp"
+        filters={<>
+          {view === "month" && <SearchBox value={q} onChange={setQ} placeholder="Gün ara (ör. 05 ya da 11-05)…" testId="visitor-search" width="15rem" />}
+          {view === "month" && <MonthTabs endpoint="/cashcounts/months" value={month} onChange={setMonth} />}
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1" data-testid="visitor-view-toggle">
+            {[["month", "Aylık"], ["year", "Yıllık"]].map(([k, label]) => (
+              <button key={k} type="button" onClick={() => setView(k)} data-testid={`visitor-view-${k}`}
+                className={`px-4 h-8 text-[0.82rem] rounded-lg font-semibold transition ${view === k ? "bg-white text-slate-900 shadow-sm ring-1 ring-amber-500/40" : "text-slate-500 hover:text-slate-800"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </>}
+      />
       {view === "month"
-        ? <MonthlyView lookups={lookups} month={month} setMonth={setMonth} />
+        ? <MonthlyView lookups={lookups} month={month} q={q} />
         : <YearlyView lookups={lookups} initialYear={month.slice(0, 4)} onPickMonth={pickMonth} />}
     </div>
   );
 }
 
-function MonthlyView({ lookups, month, setMonth }) {
+const CHART_TOOLTIP = {
+  contentStyle: { background: "rgb(var(--nx-surface))", border: "1px solid rgb(var(--nx-border))", borderRadius: 10, color: "rgb(var(--nx-text))" },
+  cursor: { fill: "rgb(var(--nx-gold) / 0.08)" },
+};
+const AXIS = { tick: { fontSize: 11, fill: "rgb(var(--nx-muted))" }, stroke: "rgb(var(--nx-border))" };
+
+function MonthlyView({ lookups, month, q }) {
   const [cur, setCur] = useState({ cash: [], visitors: {} });
   const [prev, setPrev] = useState({ cash: [], visitors: {} });
   const visitors = cur.visitors;
@@ -156,46 +173,46 @@ function MonthlyView({ lookups, month, setMonth }) {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-end gap-2 flex-wrap">
-        <MonthTabs endpoint="/cashcounts/months" value={month} onChange={setMonth} />
-        <Button variant="outline" onClick={downloadPdf} data-testid="visitor-pdf"><FileDown className="w-4 h-4 mr-2" /> PDF İndir</Button>
+      <div className="nx-toolbar">
+        <Button variant="outline" size="sm" onClick={downloadPdf} data-testid="visitor-pdf"><FileDown className="w-4 h-4 mr-2" /> PDF indir</Button>
+        <ReportActions kind="visitors" title={`Player Visit · ${month}`} extra={{ month }} emailOnly />
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-4 gap-4">
         <Summary label="Toplam Ziyaretçi" value={money(totalVisitors)} testid="visitor-total" />
         <Summary label="Toplam Result" value={`$${money(totalResult)}`} neg={totalResult < 0} testid="visitor-total-result" />
         <Summary label="Aylık Kişi Başı Ortalama" value={avgText(monthAvg)} neg={monthAvg < 0} testid="visitor-month-avg" />
         <Compare cur={sum} prev={prevSum} />
       </div>
 
-      <div className="border-2 border-slate-900 bg-white p-3" data-testid="visitor-chart">
-        <div className="text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">Kişi Başı Kazanç / Kayıp ($)</div>
-        <ResponsiveContainer width="100%" height={180}>
+      <div className="nx-card p-5" data-testid="visitor-chart">
+        <div className="text-[0.72rem] font-semibold uppercase tracking-[0.14em] text-slate-500 mb-3">Kişi Başı Kazanç / Kayıp ($)</div>
+        <ResponsiveContainer width="100%" height={200}>
           <BarChart data={rows.map((r) => ({ day: r.day, avg: r.avg ?? 0 }))}>
-            <XAxis dataKey="day" tick={{ fontSize: 10 }} />
-            <YAxis tick={{ fontSize: 10 }} width={50} />
-            <Tooltip formatter={(v) => avgText(v)} labelFormatter={(d) => `Gün ${d}`} />
-            <ReferenceLine y={0} stroke="#64748b" />
-            <Bar dataKey="avg">
-              {rows.map((r) => <Cell key={r.date} fill={(r.avg ?? 0) >= 0 ? "#10b981" : "#f43f5e"} />)}
+            <XAxis dataKey="day" {...AXIS} />
+            <YAxis {...AXIS} width={56} />
+            <Tooltip formatter={(v) => avgText(v)} labelFormatter={(d) => `Gün ${d}`} {...CHART_TOOLTIP} />
+            <ReferenceLine y={0} stroke="rgb(var(--nx-border-strong))" />
+            <Bar dataKey="avg" radius={[3, 3, 0, 0]}>
+              {rows.map((r) => <Cell key={r.date} fill={(r.avg ?? 0) >= 0 ? "rgb(var(--c-emerald-500))" : "rgb(var(--c-rose-500))"} />)}
             </Bar>
           </BarChart>
         </ResponsiveContainer>
       </div>
 
-      <div className="border-2 border-slate-900 bg-white overflow-x-auto">
-        <table className="w-full text-sm" data-testid="visitor-table">
-          <thead className="bg-slate-900 text-amber-400 text-xs">
+      <div className="nx-card overflow-x-auto">
+        <table className="w-full text-[0.86rem] nx-table" data-testid="visitor-table">
+          <thead>
             <tr>
-              <th className="px-3 py-2 text-left">Tarih</th>
-              <th className="px-3 py-2 text-right w-40">Ziyaretçi Sayısı</th>
-              <th className="px-3 py-2 text-right">Cash Count Result</th>
-              <th className="px-3 py-2 text-right">Kişi Başı</th>
-              <th className="px-3 py-2 text-center w-24">Durum</th>
+              <th className="px-4 py-3 text-left">Tarih</th>
+              <th className="px-4 py-3 text-right w-40">Ziyaretçi Sayısı</th>
+              <th className="px-4 py-3 text-right">Cash Count Result</th>
+              <th className="px-4 py-3 text-right">Kişi Başı</th>
+              <th className="px-4 py-3 text-center w-24">Durum</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
+            {rows.filter((r) => !q.trim() || r.date.includes(q.trim())).map((r) => {
               const ref = r.count ? refFor(r.date) : null;
               const anomaly = anomalyOf(r.count, ref);
               return (
@@ -220,10 +237,10 @@ function MonthlyView({ lookups, month, setMonth }) {
                 <td className={`px-3 py-1 text-right tabular-nums font-semibold ${r.avg === null ? "text-slate-400" : r.avg < 0 ? "text-rose-600" : "text-emerald-700"}`} data-testid={`visitor-avg-${r.date}`}>
                   {r.avg === null ? "—" : avgText(r.avg)}
                 </td>
-                <td className="px-3 py-1 text-center text-xs">
+                <td className="px-3 py-1 text-center">
                   {r.avg === null ? "" : r.avg >= 0
-                    ? <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">Kazanç</span>
-                    : <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700">Kayıp</span>}
+                    ? <span className="nx-badge nx-badge-success">Kazanç</span>
+                    : <span className="nx-badge nx-badge-danger">Kayıp</span>}
                 </td>
               </tr>
               );
@@ -290,26 +307,26 @@ function YearlyView({ lookups, initialYear, onPickMonth }) {
             <Summary label="Yıllık Kişi Başı Ortalama" value={total.hasData ? avgText(total.avg) : "—"} neg={total.avg < 0} testid="visitor-year-avg" />
           </div>
 
-          <div className="border-2 border-slate-900 bg-white p-3" data-testid="visitor-year-chart">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">{year} · Aylık Kişi Başı Ortalama ($)</div>
-            <ResponsiveContainer width="100%" height={240}>
+          <div className="nx-card p-5" data-testid="visitor-year-chart">
+            <div className="text-[0.72rem] font-semibold uppercase tracking-[0.14em] text-slate-500 mb-3">{year} · Aylık Kişi Başı Ortalama ($)</div>
+            <ResponsiveContainer width="100%" height={260}>
               <BarChart data={stats.map((s) => ({ name: s.name.slice(0, 3), full: s.name, avg: s.hasData ? s.avg : 0, hasData: s.hasData }))}>
-                <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 10 }} width={60} />
+                <XAxis dataKey="name" {...AXIS} />
+                <YAxis {...AXIS} width={64} />
                 <Tooltip
                   formatter={(v, _n, p) => (p.payload.hasData ? avgText(v) : "Veri yok")}
-                  labelFormatter={(_l, p) => (p && p[0] ? `${p[0].payload.full} ${year}` : "")} />
-                <ReferenceLine y={0} stroke="#64748b" />
-                <Bar dataKey="avg">
-                  {stats.map((s) => <Cell key={s.month} fill={!s.hasData ? "#cbd5e1" : s.avg >= 0 ? "#10b981" : "#f43f5e"} />)}
+                  labelFormatter={(_l, p) => (p && p[0] ? `${p[0].payload.full} ${year}` : "")} {...CHART_TOOLTIP} />
+                <ReferenceLine y={0} stroke="rgb(var(--nx-border-strong))" />
+                <Bar dataKey="avg" radius={[4, 4, 0, 0]}>
+                  {stats.map((s) => <Cell key={s.month} fill={!s.hasData ? "rgb(var(--nx-border-strong))" : s.avg >= 0 ? "rgb(var(--c-emerald-500))" : "rgb(var(--c-rose-500))"} />)}
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
           </div>
 
-          <div className="border-2 border-slate-900 bg-white overflow-x-auto">
-            <table className="w-full text-sm" data-testid="visitor-year-table">
-              <thead className="bg-slate-900 text-amber-400 text-xs">
+          <div className="nx-card overflow-x-auto">
+            <table className="w-full text-[0.86rem] nx-table" data-testid="visitor-year-table">
+              <thead>
                 <tr>
                   <th className="px-3 py-2 text-left">Ay</th>
                   <th className="px-3 py-2 text-right">Ziyaretçi</th>
@@ -340,9 +357,9 @@ function YearlyView({ lookups, initialYear, onPickMonth }) {
 
 function Summary({ label, value, neg, testid }) {
   return (
-    <div className="bg-white border-2 border-slate-300 rounded p-3">
-      <div className="text-xs uppercase tracking-wider text-slate-600 font-semibold">{label}</div>
-      <div className={`text-2xl font-bold tabular-nums mt-1 ${neg ? "text-rose-600" : "text-slate-900"}`} data-testid={testid}>{value}</div>
+    <div className="nx-card px-5 py-4">
+      <div className="text-[0.68rem] uppercase tracking-[0.14em] text-slate-500 font-semibold">{label}</div>
+      <div className={`text-[1.6rem] font-bold nx-num mt-1 ${neg ? "text-rose-600" : "text-slate-900"}`} data-testid={testid}>{value}</div>
     </div>
   );
 }
@@ -351,8 +368,8 @@ function Compare({ cur, prev }) {
   const diff = cur.avg - prev.avg;
   const up = diff >= 0;
   return (
-    <div className="bg-white border-2 border-slate-300 rounded p-3" data-testid="visitor-compare">
-      <div className="text-xs uppercase tracking-wider text-slate-600 font-semibold">Geçen Ay ile Karşılaştırma</div>
+    <div className="nx-card px-5 py-4" data-testid="visitor-compare">
+      <div className="text-[0.68rem] uppercase tracking-[0.14em] text-slate-500 font-semibold">Geçen Ay ile Karşılaştırma</div>
       <div className="flex items-baseline justify-between mt-1 text-sm tabular-nums">
         <span>Bu ay <b className={cur.avg < 0 ? "text-rose-600" : ""}>{cur.hasData ? avgText(cur.avg) : "—"}</b></span>
         <span className="text-slate-500">Geçen ay <b className={prev.avg < 0 ? "text-rose-600" : ""} data-testid="visitor-prev-avg">{prev.hasData ? avgText(prev.avg) : "—"}</b></span>

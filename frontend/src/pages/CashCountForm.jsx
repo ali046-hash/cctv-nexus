@@ -249,7 +249,6 @@ export default function CashCountForm() {
     if (!report?.id) { toast.error("Save first"); return; }
     const token = localStorage.getItem("auth_token");
     fetch(`${API}/cashcounts/${report.id}/excel`, {
-      credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     }).then((r) => r.blob()).then((blob) => {
       const link = document.createElement("a");
@@ -302,17 +301,17 @@ export default function CashCountForm() {
       {/* === TABS for each Excel sheet === */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="flex w-full bg-slate-100 p-1 rounded-md overflow-x-auto">
-          <TabsTrigger value="summary" className="text-xs px-3 data-[state=active]:bg-slate-900 data-[state=active]:text-amber-400">
+          <TabsTrigger value="summary" className="text-xs px-3 data-[state=active]:text-slate-900">
             Fill &amp; Close
           </TabsTrigger>
           {lookups.games.map((g) => (
-            <TabsTrigger key={g.code} value={g.code} className="text-xs px-3 data-[state=active]:bg-slate-900 data-[state=active]:text-amber-400">
+            <TabsTrigger key={g.code} value={g.code} className="text-xs px-3 data-[state=active]:text-slate-900">
               {g.code}
             </TabsTrigger>
           ))}
-          <TabsTrigger value="result" className="text-xs px-3 data-[state=active]:bg-slate-900 data-[state=active]:text-amber-400">Result</TabsTrigger>
-          <TabsTrigger value="hold" className="text-xs px-3 data-[state=active]:bg-slate-900 data-[state=active]:text-amber-400">Hold</TabsTrigger>
-          <TabsTrigger value="tables" className="text-xs px-3 data-[state=active]:bg-slate-900 data-[state=active]:text-amber-400">Table&apos;s</TabsTrigger>
+          <TabsTrigger value="result" className="text-xs px-3 data-[state=active]:text-slate-900">Result</TabsTrigger>
+          <TabsTrigger value="hold" className="text-xs px-3 data-[state=active]:text-slate-900">Hold</TabsTrigger>
+          <TabsTrigger value="tables" className="text-xs px-3 data-[state=active]:text-slate-900">Table&apos;s</TabsTrigger>
         </TabsList>
 
         {/* Summary */}
@@ -444,7 +443,7 @@ function SummaryGrid({ gameStats, open, setOpen, highlightCode }) {
         data-testid="summary-grid-toggle">
         <span className={`inline-block transition-transform ${open ? "rotate-90" : ""}`}>▶</span>
         Per-Game Summary (Fill / Credit / Drop / Result / Hold)
-        <span className="text-xs font-normal text-amber-200/80">{open ? "(gizle)" : "(göster)"}</span>
+        <span className="text-xs font-normal opacity-80">{open ? "(gizle)" : "(göster)"}</span>
       </button>
       {open && (
         <div className="border-2 border-slate-900 bg-white overflow-x-auto">
@@ -508,7 +507,7 @@ function FillCreditSheet({ tables, tableCalcs, lookups, updateTable, gameStats =
         data-testid={`jump-to-${code}`}>
         <span>{name}</span>
         {badge && (
-          <span className="text-[10px] bg-emerald-600 text-white px-1.5 py-0.5 rounded-full font-bold tabular-nums">
+          <span className="text-[10px] bg-emerald-700 text-white px-1.5 py-0.5 rounded-full font-bold tabular-nums">
             {s.closedTables}/{s.totalTables}
           </span>
         )}
@@ -541,7 +540,7 @@ function FillCreditSheet({ tables, tableCalcs, lookups, updateTable, gameStats =
         data-testid="fill-credit-sheet-toggle">
         <span className={`inline-block transition-transform ${open ? "rotate-90" : ""}`}>▶</span>
         Fill &amp; Credit Sheet
-        <span className="text-xs font-normal text-red-200">{open ? "(gizle)" : "(göster)"}</span>
+        <span className="text-xs font-normal opacity-80">{open ? "(gizle)" : "(göster)"}</span>
       </button>
 
       {open && (

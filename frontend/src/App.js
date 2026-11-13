@@ -21,6 +21,8 @@ import AuditLog from "@/pages/AuditLog";
 import DealerEvals from "@/pages/DealerEvals";
 import DealerEvalForm from "@/pages/DealerEvalForm";
 import ManagerTrack from "@/pages/ManagerTrack";
+import Notes from "@/pages/Notes";
+import SystemPage from "@/pages/SystemPage";
 import { Toaster } from "@/components/ui/sonner";
 
 function Protected({ children }) {
@@ -48,6 +50,7 @@ function App() {
           <Route path="/tip-count/new" element={<Protected><TipCountForm /></Protected>} />
           <Route path="/tip-count/:id" element={<Protected><TipCountForm /></Protected>} />
           <Route path="/cctv-log" element={<Protected><CctvDashboard /></Protected>} />
+          <Route path="/cctv-log/notlarim" element={<Protected><Notes /></Protected>} />
           <Route path="/cctv-log/:category" element={<Protected><CctvLog /></Protected>} />
           <Route path="/blacklist" element={<Protected><Blacklist /></Protected>} />
           <Route path="/blacklist/:id" element={<Protected><BlacklistForm /></Protected>} />
@@ -59,6 +62,8 @@ function App() {
           <Route path="/dealer-eval/new" element={<Protected><DealerEvalForm /></Protected>} />
           <Route path="/dealer-eval/:id" element={<Protected><DealerEvalForm /></Protected>} />
           <Route path="/manager-takip" element={<Protected><ManagerTrack /></Protected>} />
+          <Route path="/system" element={<Protected><SystemPage /></Protected>} />
+          <Route path="*" element={<Navigate to="/incidents" replace />} />
         </Routes>
       </BrowserRouter>
       <Toaster position="bottom-right" richColors />

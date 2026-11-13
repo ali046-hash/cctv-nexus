@@ -2,227 +2,286 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ---------- CCTV NEXUS design system ----------
+   Colours: src/theme/palette.css (one block per theme, chosen with <html data-theme="...">).
+   Sizes scale with the screen width: 15px on a small laptop, ~17px at 1920, ~19px at 2560 and
+   ~23px at 3840 pixels, so every page keeps its proportions on Full HD, QHD and 4K monitors. */
+html {
+    font-size: clamp(14.5px, calc(0.32vw + 10.6px), 24px);
+    background: rgb(var(--nx-bg));
+}
 body {
     margin: 0;
-    font-family:
-        -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto", "Oxygen",
-        "Ubuntu", "Cantarell", "Fira Sans", "Droid Sans", "Helvetica Neue",
-        sans-serif;
+    font-family: "Inter", "Segoe UI", Arial, sans-serif;
+    background: rgb(var(--nx-bg));
+    color: rgb(var(--nx-text));
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv11", "ss01";
 }
-
-code {
-    font-family:
-        source-code-pro, Menlo, Monaco, Consolas, "Courier New", monospace;
-}
+code { font-family: Consolas, "Courier New", monospace; }
+::selection { background: rgb(var(--nx-gold) / 0.35); }
 
 @layer base {
-    :root {
-        --background: 0 0% 100%;
-        --foreground: 0 0% 3.9%;
-        --card: 0 0% 100%;
-        --card-foreground: 0 0% 3.9%;
-        --popover: 0 0% 100%;
-        --popover-foreground: 0 0% 3.9%;
-        --primary: 0 0% 9%;
-        --primary-foreground: 0 0% 98%;
-        --secondary: 0 0% 96.1%;
-        --secondary-foreground: 0 0% 9%;
-        --muted: 0 0% 96.1%;
-        --muted-foreground: 0 0% 45.1%;
-        --accent: 0 0% 96.1%;
-        --accent-foreground: 0 0% 9%;
-        --destructive: 0 84.2% 60.2%;
-        --destructive-foreground: 0 0% 98%;
-        --border: 0 0% 89.8%;
-        --input: 0 0% 89.8%;
-        --ring: 0 0% 3.9%;
-        --chart-1: 12 76% 61%;
-        --chart-2: 173 58% 39%;
-        --chart-3: 197 37% 24%;
-        --chart-4: 43 74% 66%;
-        --chart-5: 27 87% 67%;
-        --radius: 0.5rem;
-    }
-    .dark {
-        --background: 0 0% 3.9%;
-        --foreground: 0 0% 98%;
-        --card: 0 0% 3.9%;
-        --card-foreground: 0 0% 98%;
-        --popover: 0 0% 3.9%;
-        --popover-foreground: 0 0% 98%;
-        --primary: 0 0% 98%;
-        --primary-foreground: 0 0% 9%;
-        --secondary: 0 0% 14.9%;
-        --secondary-foreground: 0 0% 98%;
-        --muted: 0 0% 14.9%;
-        --muted-foreground: 0 0% 63.9%;
-        --accent: 0 0% 14.9%;
-        --accent-foreground: 0 0% 98%;
-        --destructive: 0 62.8% 30.6%;
-        --destructive-foreground: 0 0% 98%;
-        --border: 0 0% 14.9%;
-        --input: 0 0% 14.9%;
-        --ring: 0 0% 83.1%;
-        --chart-1: 220 70% 50%;
-        --chart-2: 160 60% 45%;
-        --chart-3: 30 80% 55%;
-        --chart-4: 280 65% 60%;
-        --chart-5: 340 75% 55%;
-    }
+    :root { --radius: 0.65rem; }
+    * { @apply border-border; }
+    h1, h2, h3, .nx-display { font-family: "Plus Jakarta Sans", "Inter", "Segoe UI", sans-serif; }
+    input[type="number"]::-webkit-outer-spin-button,
+    input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+    input[type="number"] { -moz-appearance: textfield; }
+    input[type="date"]::-webkit-calendar-picker-indicator { filter: var(--nx-date-icon-filter, none); cursor: pointer; opacity: 0.75; }
+}
+[data-theme="night"] {
+    --nx-date-icon-filter: invert(0.85);
 }
 
-@layer base {
-    * {
-        @apply border-border;
-    }
-    body {
-        @apply bg-background text-foreground;
-    }
-}
+/* Scrollbars that belong to the theme */
+* { scrollbar-width: thin; scrollbar-color: rgb(var(--nx-border-strong)) transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: rgb(var(--nx-border-strong)); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+*::-webkit-scrollbar-track { background: transparent; }
 
-@layer base {
-    [data-debug-wrapper="true"] {
-        display: contents !important;
-    }
-
-    [data-debug-wrapper="true"] > * {
-        margin-left: inherit;
-        margin-right: inherit;
-        margin-top: inherit;
-        margin-bottom: inherit;
-        padding-left: inherit;
-        padding-right: inherit;
-        padding-top: inherit;
-        padding-bottom: inherit;
-        column-gap: inherit;
-        row-gap: inherit;
-        gap: inherit;
-        border-left-width: inherit;
-        border-right-width: inherit;
-        border-top-width: inherit;
-        border-bottom-width: inherit;
-        border-left-style: inherit;
-        border-right-style: inherit;
-        border-top-style: inherit;
-        border-bottom-style: inherit;
-        border-left-color: inherit;
-        border-right-color: inherit;
-        border-top-color: inherit;
-        border-bottom-color: inherit;
-    }
-}
-
-/* ---------- CCTV NEXUS theme ---------- */
-body {
-    font-family: "Plus Jakarta Sans", "Segoe UI", sans-serif;
-}
+/* ---------- Shell ---------- */
+.app-shell { font-family: "Inter", "Segoe UI", Arial, sans-serif; color: rgb(var(--nx-text)); }
 .app-shell main {
     background:
-        repeating-linear-gradient(115deg, rgba(148, 163, 184, 0.05) 0 2px, transparent 2px 140px),
-        radial-gradient(1200px 500px at 85% -10%, rgba(56, 189, 248, 0.12), transparent 60%),
-        radial-gradient(900px 600px at 10% 110%, rgba(99, 102, 241, 0.08), transparent 60%),
-        linear-gradient(135deg, #f3f7fc 0%, #eef4fb 50%, #f5f7fb 100%);
-    background-attachment: local;
+        radial-gradient(1400px 620px at 88% -12%, rgb(var(--nx-gold) / 0.07), transparent 62%),
+        radial-gradient(1100px 700px at 6% 108%, rgb(var(--nx-focus) / 0.07), transparent 60%),
+        linear-gradient(180deg, rgb(var(--nx-bg)) 0%, rgb(var(--nx-bg-2)) 100%);
 }
-.sidebar {
-    background: linear-gradient(180deg, #071226 0%, #0b1a36 45%, #081022 100%);
-    box-shadow: inset -1px 0 0 rgba(56, 189, 248, 0.12), 8px 0 30px -20px rgba(2, 6, 23, 0.9);
-}
-.sidebar::before {
-    content: "";
-    position: absolute;
-    inset: auto -40% -10% -40%;
-    height: 45%;
-    background: radial-gradient(closest-side, rgba(56, 189, 248, 0.16), transparent);
-    pointer-events: none;
-}
-.page-enter {
-    animation: pageIn 0.35s ease-out both;
-}
-@keyframes pageIn {
-    from { opacity: 0; transform: translateY(6px); }
-    to { opacity: 1; transform: none; }
-}
-main h1 {
-    letter-spacing: -0.02em;
-}
-main table tbody tr {
-    transition: background-color 0.15s ease;
-}
-main input:focus,
-main textarea:focus {
-    outline: none;
-    box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.45);
-    background-color: #fff;
-}
-::selection {
-    background: rgba(251, 191, 36, 0.45);
-}
-.app-shell main h1 > svg {
-    width: 2.4rem;
-    height: 2.4rem;
-    padding: 0.45rem;
-    border-radius: 0.85rem;
-    color: #0284c7;
-    background: linear-gradient(135deg, #e0f2fe, #ffffff);
-    box-shadow: 0 6px 16px -8px rgba(2, 132, 199, 0.55), inset 0 0 0 1px rgba(125, 211, 252, 0.6);
+.page-enter { animation: pageIn 0.32s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@keyframes pageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+    .page-enter, .nx-fade { animation: none !important; }
+    * { transition-duration: 0.01ms !important; }
 }
 
-/* ---------- Night mode (per PC) ---------- */
-html.night .app-shell main,
-html.night [role="dialog"],
-html.night [role="alertdialog"],
-html.night [data-radix-popper-content-wrapper],
-html.night [data-sonner-toaster] {
-    filter: invert(0.9) hue-rotate(180deg) saturate(0.85);
+/* Sidebar: dark in every theme */
+.nx-sidebar {
+    background:
+        radial-gradient(420px 260px at 0% 100%, rgb(var(--nx-gold) / 0.08), transparent 70%),
+        linear-gradient(180deg, rgb(var(--nx-sidebar-2)) 0%, rgb(var(--nx-sidebar)) 100%);
+    border-right: 1px solid rgb(255 255 255 / 0.06);
+    font-family: "Plus Jakarta Sans", "Inter", "Segoe UI", sans-serif;
 }
-html.night .app-shell main img,
-html.night .app-shell main .night-keep,
-html.night [role="dialog"] img {
-    filter: invert(1) hue-rotate(180deg) saturate(1.15);
+[data-theme="light-pro"] .nx-sidebar { --nx-sidebar: 11 19 36; --nx-sidebar-2: 15 26 49; }
+.nx-nav-item {
+    position: relative;
+    display: flex; align-items: center; gap: 0.75rem;
+    padding: 0.6rem 0.85rem; border-radius: 0.6rem;
+    color: rgb(203 213 225); font-size: 0.86rem; font-weight: 500;
+    transition: background-color 0.18s ease, color 0.18s ease;
 }
-html.night .page-banner img {
-    filter: invert(1) hue-rotate(180deg);
-    opacity: 0.12;
-}
-html.night body {
-    background: #0b1220;
-}
-html.night .app-shell main :is(.bg-slate-900, .bg-slate-800, .bg-red-700, .bg-red-800, .bg-red-900, .bg-red-600, .bg-emerald-700, .bg-emerald-600, .bg-sky-700) {
-    filter: invert(1) hue-rotate(180deg) brightness(0.92);
-}
-
-/* Larger, clearer numbers for readability */
-html {
-    font-size: 17px;
-}
-.tabular-nums,
-main input[type="text"],
-main input[inputmode="numeric"],
-main input[inputmode="decimal"] {
+.nx-nav-item:hover { background: rgb(255 255 255 / 0.05); color: #fff; }
+.nx-nav-item svg { width: 1.05rem; height: 1.05rem; opacity: 0.85; }
+.nx-nav-item.active {
+    color: rgb(var(--nx-gold-2));
+    background: linear-gradient(90deg, rgb(var(--nx-gold) / 0.16), rgb(var(--nx-gold) / 0.03));
+    box-shadow: inset 0 0 0 1px rgb(var(--nx-gold) / 0.22);
     font-weight: 600;
 }
+.nx-nav-item.active::before {
+    content: ""; position: absolute; left: -0.75rem; top: 22%; bottom: 22%; width: 3px;
+    border-radius: 0 3px 3px 0; background: rgb(var(--nx-gold));
+    box-shadow: 0 0 12px rgb(var(--nx-gold) / 0.6);
+}
+.nx-nav-item.active svg { opacity: 1; color: rgb(var(--nx-gold)); }
+.nx-nav-group { padding: 1.1rem 0.85rem 0.35rem; font-size: 0.64rem; letter-spacing: 0.2em; text-transform: uppercase; color: rgb(148 163 184 / 0.75); font-weight: 600; }
 
-/* Cash Count: larger text for readability */
+/* ---------- Page header, filters ---------- */
+.nx-eyebrow { font-size: 0.68rem; letter-spacing: 0.22em; text-transform: uppercase; font-weight: 700; color: rgb(var(--nx-gold-text)); }
+.nx-title { font-family: "Plus Jakarta Sans", "Inter", sans-serif; font-weight: 700; letter-spacing: -0.02em; color: rgb(var(--nx-text)); }
+.nx-icon-tile {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 2.9rem; height: 2.9rem; border-radius: 0.85rem; flex-shrink: 0;
+    color: rgb(var(--nx-gold));
+    background: linear-gradient(145deg, rgb(var(--nx-gold) / 0.18), rgb(var(--nx-gold) / 0.04));
+    box-shadow: inset 0 0 0 1px rgb(var(--nx-gold) / 0.35), 0 10px 24px -14px rgb(var(--nx-gold) / 0.7);
+}
+.nx-icon-tile svg { width: 1.45rem; height: 1.45rem; }
+.nx-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.6rem; }
+.nx-field {
+    display: inline-flex; align-items: center; gap: 0.5rem;
+    height: 2.5rem; padding: 0 0.75rem; border-radius: 0.65rem;
+    background: rgb(var(--nx-surface)); color: rgb(var(--nx-text));
+    border: 1px solid rgb(var(--nx-border));
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.nx-field:focus-within { border-color: rgb(var(--nx-gold) / 0.8); box-shadow: 0 0 0 3px rgb(var(--nx-gold) / 0.18); }
+.nx-field input { background: transparent; border: 0; outline: none; color: inherit; font-size: 0.85rem; min-width: 0; }
+.nx-field input::placeholder { color: rgb(var(--nx-muted)); }
+.nx-field svg { width: 1rem; height: 1rem; color: rgb(var(--nx-muted)); flex-shrink: 0; }
+
+/* ---------- Cards ---------- */
+.nx-card {
+    background: linear-gradient(180deg, rgb(var(--nx-surface)) 0%, rgb(var(--nx-surface) / 0.96) 100%);
+    border: 1px solid rgb(var(--nx-border));
+    border-radius: 0.95rem;
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 18px 40px -28px rgb(0 0 0 / 0.55);
+}
+[data-theme="light-pro"] .nx-card { box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 14px 32px -24px rgb(15 23 42 / 0.25); }
+.app-shell main .rounded-xl.border.bg-card,
+.app-shell main .rounded-lg.border.bg-card {
+    border-color: rgb(var(--nx-border));
+    border-radius: 0.95rem;
+    box-shadow: 0 18px 40px -30px rgb(0 0 0 / 0.6);
+}
+[data-theme="light-pro"] .app-shell main .rounded-xl.border.bg-card { box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 14px 32px -24px rgb(15 23 42 / 0.25); }
+
+/* ---------- Tables ----------
+   List tables (.nx-table) get the list look: header row, sticky header, zebra rows, row lines.
+   Summary tables (.nx-head) get only the header row look. Every other table (the Excel-like grids
+   of Cash Count, Tip Count, Manager Takip, dealer forms) keeps its own colours and lines exactly
+   as designed; border-slate-* lines use the clearly visible line scale. */
+.app-shell main .nx-table { border-collapse: separate; border-spacing: 0; }
+.app-shell main :is(.nx-table, .nx-head) thead th {
+    background: rgb(var(--nx-surface-2));
+    color: rgb(var(--nx-muted));
+    font-size: 0.68rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    border-bottom: 1px solid rgb(var(--nx-border-strong));
+    white-space: nowrap;
+}
+.app-shell main :is(.nx-table, .nx-head) tbody tr { transition: background-color 0.12s ease; }
+.app-shell main :is(.nx-table, .nx-head) tbody tr:hover { background-color: rgb(var(--nx-row-hover)); }
+.app-shell main .nx-table thead th { position: sticky; top: 0; z-index: 1; }
+/* List rows are separated by a clearly visible line (as in the earlier lists), zebra on top */
+.app-shell main .nx-table tbody td { border-bottom: 1px solid rgb(var(--c-line-100)); }
+.app-shell main .nx-table tbody tr:last-child td { border-bottom: 0; }
+.app-shell main .nx-table tbody tr:nth-child(even) { background-color: rgb(var(--nx-zebra) / 0.6); }
+.app-shell main .nx-table tbody tr:nth-child(even):hover { background-color: rgb(var(--nx-row-hover)); }
+.nx-num { font-variant-numeric: tabular-nums; }
+
+/* Badges */
+.nx-badge {
+    display: inline-flex; align-items: center; gap: 0.3rem;
+    padding: 0.15rem 0.55rem; border-radius: 999px;
+    font-size: 0.7rem; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap;
+    border: 1px solid transparent;
+}
+.nx-badge::before { content: ""; width: 0.4rem; height: 0.4rem; border-radius: 999px; background: currentColor; opacity: 0.9; }
+.nx-badge.plain::before { display: none; }
+.nx-badge-success { color: rgb(var(--c-emerald-700)); background: rgb(var(--c-emerald-100) / 0.85); border-color: rgb(var(--c-emerald-300) / 0.5); }
+.nx-badge-danger { color: rgb(var(--c-red-700)); background: rgb(var(--c-red-100) / 0.85); border-color: rgb(var(--c-red-300) / 0.5); }
+.nx-badge-warning { color: rgb(var(--c-amber-700)); background: rgb(var(--c-amber-100) / 0.85); border-color: rgb(var(--c-amber-300) / 0.5); }
+.nx-badge-info { color: rgb(var(--c-sky-700)); background: rgb(var(--c-sky-100) / 0.85); border-color: rgb(var(--c-sky-300) / 0.5); }
+.nx-badge-neutral { color: rgb(var(--nx-text-2)); background: rgb(var(--nx-surface-3)); border-color: rgb(var(--nx-border)); }
+.nx-badge-gold { color: rgb(var(--nx-gold-text)); background: rgb(var(--nx-gold) / 0.12); border-color: rgb(var(--nx-gold) / 0.35); }
+
+/* ---------- Buttons ---------- */
+.nx-btn-gold,
+.app-shell main button.bg-slate-900.text-white,
+[role="dialog"] button.bg-slate-900.text-white {
+    background: linear-gradient(180deg, rgb(var(--nx-gold-2)) 0%, rgb(var(--nx-gold)) 100%) !important;
+    color: rgb(var(--nx-on-gold)) !important;
+    border: 1px solid rgb(var(--nx-gold)) !important;
+    font-weight: 600;
+    box-shadow: 0 10px 22px -14px rgb(var(--nx-gold) / 0.9), inset 0 1px 0 rgb(255 255 255 / 0.35);
+}
+.nx-btn-gold:hover,
+.app-shell main button.bg-slate-900.text-white:hover,
+[role="dialog"] button.bg-slate-900.text-white:hover { filter: brightness(1.06); }
+.nx-btn-gold:disabled,
+.app-shell main button.bg-slate-900.text-white:disabled { filter: saturate(0.4); opacity: 0.6; }
+
+/* Focus that is always visible */
+.app-shell :is(a, button, input, select, textarea, [role="tab"], [role="combobox"]):focus-visible,
+[role="dialog"] :is(a, button, input, select, textarea, [role="combobox"]):focus-visible {
+    outline: 2px solid rgb(var(--nx-focus)); outline-offset: 2px;
+}
+.app-shell main input:focus,
+.app-shell main textarea:focus { outline: none; box-shadow: 0 0 0 3px rgb(var(--nx-gold) / 0.2); border-color: rgb(var(--nx-gold) / 0.7); }
+
+/* Forms keep a distinct field background in dark themes */
+.app-shell main :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]):not(.nx-bare) { background-color: rgb(var(--nx-surface-2)); }
+[data-theme="light-pro"] .app-shell main :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]):not(.nx-bare) { background-color: #fff; }
+
+/* Dialogs, menus, toasts */
+[role="dialog"], [role="alertdialog"] {
+    border: 1px solid rgb(var(--nx-border)) !important;
+    box-shadow: 0 40px 80px -30px rgb(0 0 0 / 0.75) !important;
+}
+[data-radix-popper-content-wrapper] [role="listbox"] { border-color: rgb(var(--nx-border)); }
+[data-sonner-toaster] [data-sonner-toast] { font-family: "Inter", "Segoe UI", sans-serif; }
+
+/* Login */
+.nx-login-field {
+    width: 100%; height: 2.6rem; padding: 0 0.85rem 0 2.4rem;
+    border-radius: 0.6rem; font-size: 0.88rem; color: #f1f5f9;
+    background: rgb(8 12 22 / 0.72);
+    border: 1px solid rgb(148 163 184 / 0.28);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+.nx-login-field::placeholder { color: rgb(148 163 184 / 0.8); }
+.nx-login-field:focus { outline: none; border-color: rgb(212 172 79 / 0.85); box-shadow: 0 0 0 3px rgb(212 172 79 / 0.18); background: rgb(8 12 22 / 0.9); }
+
+/* Headings of the form screens (icon + title) get the same icon tile as the list screens */
+.app-shell main h1:not(.nx-title) { font-weight: 700; letter-spacing: -0.02em; color: rgb(var(--nx-text)); }
+.app-shell main h1:not(.nx-title) > svg {
+    width: 2.6rem; height: 2.6rem; padding: 0.55rem; border-radius: 0.8rem; flex-shrink: 0;
+    color: rgb(var(--nx-gold));
+    background: linear-gradient(145deg, rgb(var(--nx-gold) / 0.18), rgb(var(--nx-gold) / 0.04));
+    box-shadow: inset 0 0 0 1px rgb(var(--nx-gold) / 0.35);
+}
+
+/* Dark accent strips of the Excel-like forms (header cells, totals) stay dark in the dark themes:
+   mirrored colours would turn them light with gold text on them */
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-slate-900, .bg-slate-800):not(button) {
+    background-color: rgb(var(--nx-sidebar-2)) !important;
+}
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-slate-900, .bg-slate-800):not(button):is(.text-amber-400, .text-amber-300, .text-amber-50),
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-slate-900, .bg-slate-800):not(button) :is(.text-amber-400, .text-amber-300) {
+    color: rgb(var(--nx-gold-2)) !important;
+}
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-slate-900, .bg-slate-800):not(button).text-white,
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-slate-900, .bg-slate-800):not(button) .text-white {
+    color: rgb(var(--nx-text)) !important;
+}
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-slate-900, .bg-slate-800):not(button) :is(.text-slate-100, .text-slate-200, .text-slate-300) {
+    color: rgb(var(--nx-text-2)) !important;
+}
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-slate-900, .bg-slate-800):not(button) .text-slate-400 {
+    color: rgb(var(--nx-muted)) !important;
+}
+:root:not([data-theme="light-pro"]) .app-shell main button:is(.bg-slate-900, .bg-slate-800):not(.text-white) {
+    background-color: rgb(var(--nx-sidebar-2)) !important;
+    color: rgb(var(--nx-gold-2)) !important;
+}
+.app-shell main :is(.\!bg-red-700, .\!bg-emerald-700, .\!bg-sky-700) { color: #fff !important; }
+/* Coloured banners with white text (Excel-like section bars) keep a deep colour in dark themes */
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-red-700, .bg-red-600).text-white { background-color: #7f1d1d; color: #fee2e2; }
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-red-700, .bg-red-600).text-white:hover { background-color: #991b1b; }
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-emerald-700, .bg-emerald-600).text-white { background-color: #065f46; color: #d1fae5; }
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-emerald-700, .bg-emerald-600).text-white:hover { background-color: #047857; }
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-sky-700, .bg-sky-600).text-white { background-color: #075985; color: #e0f2fe; }
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-sky-700, .bg-sky-600).text-white:hover { background-color: #0369a1; }
+:root:not([data-theme="light-pro"]) .app-shell main :is(.bg-red-700, .bg-red-600, .bg-emerald-700, .bg-sky-700).text-white :is(.text-red-200, .text-emerald-200, .text-sky-200) { color: rgb(255 255 255 / 0.75); }
+:root:not([data-theme="light-pro"]) .app-shell main .\!bg-red-700 { background-color: #7f1d1d !important; }
+:root:not([data-theme="light-pro"]) .app-shell main .\!bg-emerald-700 { background-color: #065f46 !important; }
+:root:not([data-theme="light-pro"]) .app-shell main .\!bg-sky-700 { background-color: #075985 !important; }
+/* The black outlines of the Excel-like grids become a clear mid-grey at night (not glaring white) */
+[data-theme="night"] .app-shell main .border-slate-900 {
+    border-color: rgb(var(--c-line-500));
+}
+
+/* Fixed pixel text sizes grow with the screen like everything else (4K stays readable) */
+.text-\[9px\] { font-size: 0.56rem; }
+.text-\[10px\] { font-size: 0.62rem; }
+.text-\[11px\] { font-size: 0.68rem; }
+.text-\[12px\] { font-size: 0.74rem; }
+.text-\[13px\] { font-size: 0.8rem; }
+
+/* ---------- Module-specific ---------- */
+/* Cash Count: larger text, Arial for the long number grids */
 .cash-form .text-\[9px\] { font-size: 0.8rem; }
 .cash-form .text-\[10px\] { font-size: 0.86rem; }
 .cash-form .text-\[11px\] { font-size: 0.86rem; }
 .cash-form .text-xs { font-size: 0.86rem; line-height: 1.2rem; }
 .cash-form .text-sm { font-size: 0.95rem; }
 .cash-form input { font-size: inherit; }
-.cash-form,
-.cash-form .font-mono,
-.cash-form input {
-    font-family: Arial, Helvetica, sans-serif;
-}
+.cash-form, .cash-form .font-mono, .cash-form input { font-family: Arial, Helvetica, sans-serif; }
 .cash-form .text-\[11px\].leading-tight { font-size: 0.78rem; }
+.tabular-nums, main input[inputmode="numeric"], main input[inputmode="decimal"] { font-variant-numeric: tabular-nums; font-weight: 600; }
 
-/* Arial everywhere in forms and tables */
-.app-shell {
-    font-family: Arial, Helvetica, sans-serif;
-}
-.sidebar {
-    font-family: "Plus Jakarta Sans", "Segoe UI", sans-serif;
-}
+/* Page banner photo behind the header: a quiet texture in every theme */
+.page-banner img { opacity: 0.16; mix-blend-mode: luminosity; }
+[data-theme="light-pro"] .page-banner img { opacity: 0.22; mix-blend-mode: multiply; }

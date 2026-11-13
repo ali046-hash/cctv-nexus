@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import StatCard, { STAT_ICONS } from "@/components/StatCard";
 import api from "@/lib/api";
@@ -9,20 +9,31 @@ import { Plus, Trash2, Coins, Download } from "lucide-react";
 import { toast } from "sonner";
 import { TID } from "@/constants/testIds";
 import MonthTabs, { currentMonth } from "@/components/MonthTabs";
+import PageHeader from "@/components/PageHeader";
+import ReportActions from "@/components/ReportActions";
+import { DateRange, SearchBox, filterParams, highlight, useDebounced } from "@/components/ListFilters";
 
 export default function TipCount() {
   const [rows, setRows] = useState([]);
   const [month, setMonth] = useState(currentMonth());
   const [downloading, setDownloading] = useState(false);
+  const [q, setQ] = useState("");
+  const [range, setRange] = useState({ from: "", to: "" });
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
+  const dq = useDebounced(q);
+  const rangeOn = Boolean(range.from || range.to);
 
-  const load = (m) => {
-    if (!m) return;
-    api.get(`/tipcounts?month=${m}`).then((r) => setRows(r.data)).catch(() => setRows([]));
-  };
-  useEffect(() => { load(month); }, [month]);
+  const load = useCallback(() => {
+    const p = filterParams({ q: dq, from: range.from, to: range.to });
+    if (!rangeOn) {
+      if (!month) return;
+      p.set("month", month);
+    }
+    api.get(`/tipcounts?${p.toString()}`).then((r) => setRows(r.data)).catch(() => setRows([]));
+  }, [dq, range.from, range.to, rangeOn, month]);
+  useEffect(() => { load(); }, [load]);
 
   const grand = (s) => {
     const r = s.rates || {};
@@ -38,10 +49,10 @@ export default function TipCount() {
   };
 
   const del = async (id) => {
-    if (!window.confirm("Delete?")) return;
+    if (!window.confirm("Bu Tip Count silinsin mi?")) return;
     await api.delete(`/tipcounts/${id}`);
-    toast.success("Deleted");
-    load(month);
+    toast.success("Silindi");
+    load();
   };
 
   const downloadMonthly = async () => {
@@ -68,58 +79,53 @@ export default function TipCount() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-end justify-between">
-        <div>
-          <div className="text-xs uppercase tracking-[0.18em] text-amber-600">Operations</div>
-          <h1 className="text-3xl font-semibold flex items-center gap-2">
-            <Coins className="w-7 h-7" /> Tip Count
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">Tip totals per game and box</p>
-        </div>
-        <Button
-          data-testid={TID.newTipBtn}
-          onClick={() => navigate("/tip-count/new")}
-          className="bg-slate-900 text-white hover:bg-slate-800"
-        >
-          <Plus className="w-4 h-4 mr-2" /> New Tip Count
-        </Button>
-      </div>
+      <PageHeader
+        icon={Coins}
+        eyebrow="Operations · Bahşiş sayımı"
+        title="Tip Count"
+        description="Oyun ve kutu bazında bahşiş toplamları"
+        filters={<>
+          <SearchBox value={q} onChange={setQ} placeholder="Ara: tarih, isim, not…" testId="tip-search" />
+          <DateRange from={range.from} to={range.to} onChange={setRange} testId="tip-dates" />
+        </>}
+        actions={<>
+          <ReportActions kind="tipcounts" title="Tip Count Kayıtları" filters={{ q: dq, ...range }} extra={rangeOn ? {} : { month }} />
+          {!rangeOn && (
+            <Button variant="outline" size="sm" onClick={downloadMonthly} disabled={downloading || rows.length === 0} data-testid="tipcounts-monthly-download">
+              <Download className="w-4 h-4 mr-2" /> {downloading ? "İndiriliyor…" : "Aylık rapor"}
+            </Button>
+          )}
+          <Button data-testid={TID.newTipBtn} onClick={() => navigate("/tip-count/new")} className="bg-slate-900 text-white hover:bg-slate-800">
+            <Plus className="w-4 h-4 mr-2" /> New Tip Count
+          </Button>
+        </>}
+      />
 
-      <MonthTabs endpoint="/tipcounts/months" value={month} onChange={setMonth} />
+      {rangeOn
+        ? <span className="nx-badge nx-badge-gold" data-testid="range-active">Tarih aralığı: {range.from || "…"} – {range.to || "…"}</span>
+        : <MonthTabs endpoint="/tipcounts/months" value={month} onChange={setMonth} />}
 
-      <div className="flex justify-end">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={downloadMonthly}
-          disabled={downloading || rows.length === 0}
-          data-testid="tipcounts-monthly-download"
-        >
-          <Download className="w-4 h-4 mr-2" />
-          {downloading ? "İndiriliyor…" : "Aylık Raporu İndir"}
-        </Button>
-      </div>
-
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-3 gap-4">
         <TipStat label="Aylık Toplam ($)" value={`$${monthTotal.toLocaleString("tr-TR", { maximumFractionDigits: 0 })}`} accent="emerald" />
         <TipStat label="Kayıt Sayısı" value={rows.length} />
         <TipStat label="Günlük Ortalama ($)" value={`$${avgPerDay.toLocaleString("tr-TR", { maximumFractionDigits: 0 })}`} accent="amber" />
       </div>
 
-      <Card className="border-slate-200">
+      <Card className="overflow-hidden">
         <CardContent className="p-0">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
+          <table className="w-full text-[0.86rem] nx-table">
+            <thead>
               <tr>
-                <th className="px-4 py-3 text-left">Date</th>
-                <th className="px-4 py-3 text-right">Grand Total ($)</th>
-                <th className="px-4 py-3 text-left">By</th>
-                <th className="px-4 py-3"></th>
+                <th className="px-5 py-3.5 text-left">Tarih</th>
+                <th className="px-4 py-3.5 text-right">Kişi</th>
+                <th className="px-4 py-3.5 text-right">Genel Toplam ($)</th>
+                <th className="px-4 py-3.5 text-left">Kaydeden</th>
+                <th className="px-4 py-3.5 w-12"></th>
               </tr>
             </thead>
             <tbody>
               {rows.length === 0 && (
-                <tr><td colSpan="4" className="text-center py-12 text-slate-400">Bu ay için kayıt yok.</td></tr>
+                <tr><td colSpan="5" className="text-center py-16 text-slate-500">{rangeOn || dq ? "Bu filtrelerle kayıt bulunamadı." : "Bu ay için kayıt yok."}</td></tr>
               )}
               {rows.map((r) => (
                 <tr
@@ -127,7 +133,8 @@ export default function TipCount() {
                   onClick={() => navigate(`/tip-count/${r.id}`)}
                   className="border-t border-slate-100 hover:bg-amber-50/40 cursor-pointer"
                 >
-                  <td className="px-4 py-3 font-medium">{r.date}</td>
+                  <td className="px-5 py-3 font-semibold text-slate-900 nx-num">{highlight(r.date, dq)}</td>
+                  <td className="px-4 py-3 text-right nx-num text-slate-600">{(r.items || []).length}</td>
                   <td className="px-4 py-3 text-right tabular-nums font-semibold">
                     ${grand(r).toLocaleString("tr-TR", { maximumFractionDigits: 0 })}
                   </td>

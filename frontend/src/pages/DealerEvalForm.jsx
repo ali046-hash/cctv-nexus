@@ -152,7 +152,7 @@ export default function DealerEvalForm() {
         <span className="px-2 py-0.5 rounded bg-[#FFC7CE] text-[#9C0006]">{THRESHOLD_MIN} dk altı</span>
         <span className="px-2 py-0.5 rounded bg-[#FFEB9C] text-[#9C5700]">{THRESHOLD_MIN} dk üstü</span>
         <span className="px-2 py-0.5 rounded bg-[#C6EFCE] text-[#006100]">00:00</span>
-        <span className="text-slate-400">· Point = (oyuncu/box × spin/el ÷ 1000) ÷ aktif süre (gün)</span>
+        <span className="text-slate-500">· Point = (oyuncu/box × spin/el ÷ 1000) ÷ aktif süre (gün)</span>
       </div>
 
       {DEALER_GAMES.map((g) => (
@@ -184,12 +184,12 @@ function GameBlock({ game, rows, onCell, onClear }) {
   };
 
   return (
-    <section className="border-2 border-slate-900 bg-white" data-testid={`dealer-block-${game.key}`}>
+    <section className="nx-card overflow-hidden" data-testid={`dealer-block-${game.key}`}>
       <div className="flex items-center justify-between bg-slate-900 text-amber-400 px-3 py-2">
         <div className="text-lg font-bold tracking-wide">{game.name}</div>
         <div className="flex items-center gap-3 text-xs">
           <span className="text-slate-300">Ortalama Point: <b className="text-white tabular-nums" data-testid={`dealer-avg-${game.key}`}>{avg === null ? "—" : fmtPoint(avg)}</b></span>
-          <button onClick={onClear} className="inline-flex items-center gap-1 text-slate-400 hover:text-white" title="Temizle">
+          <button onClick={onClear} className="inline-flex items-center gap-1 text-slate-300 hover:text-white" title="Temizle">
             <Eraser className="w-3.5 h-3.5" /> Temizle
           </button>
         </div>
@@ -214,7 +214,7 @@ function GameBlock({ game, rows, onCell, onClear }) {
               const filled = hasTimes(r);
               return (
                 <tr key={i} className="border-t border-slate-200">
-                  <td className="px-1 text-center text-slate-400 tabular-nums">{i + 1}</td>
+                  <td className="px-1 text-center text-slate-500 tabular-nums">{i + 1}</td>
                   {COLS.map((c) => (
                     <td key={c} className="p-0.5">
                       <input
@@ -230,10 +230,10 @@ function GameBlock({ game, rows, onCell, onClear }) {
                     </td>
                   ))}
                   <td className={`px-2 text-center tabular-nums font-semibold ${durationTone(r)}`} data-testid={`dealer-${game.key}-${i}-time`}>
-                    {filled ? fmtMin(activeMinutes(r)) : <span className="text-slate-300">00:00</span>}
+                    {filled ? fmtMin(activeMinutes(r)) : <span className="text-slate-500 font-normal">00:00</span>}
                   </td>
                   <td className="px-2 text-right tabular-nums font-semibold" data-testid={`dealer-${game.key}-${i}-point`}>
-                    {filled ? fmtPoint(rowPoint(r)) : <span className="text-slate-300">0,00</span>}
+                    {filled ? fmtPoint(rowPoint(r)) : <span className="text-slate-500 font-normal">0,00</span>}
                   </td>
                 </tr>
               );
